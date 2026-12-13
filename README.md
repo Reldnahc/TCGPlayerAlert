@@ -38,6 +38,15 @@ for local Add inventory. Repricing jobs, payments, messages, feedback, and
 browser-managed session pairing remain optional connection capabilities. They
 do not block ManaPool or another provider.
 
+## Background shipment camera
+
+Hold one parcel in view until the scanner confirms it. The service captures
+720p video at ten frames per second and checks tags in a separate worker.
+If detection falls behind, the newest frame replaces any waiting frame.
+The preview keeps updating while a shipment is processed. Wait for the result
+before presenting the next parcel. The scanner requires five fresh matching
+reads for that parcel. In review mode, approve the pending match first.
+
 ## Repricing shipping
 
 TCGplayer delivered-price matching uses this store's free shipping at $5 or

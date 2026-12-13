@@ -43,19 +43,28 @@ device changes, and retries a failed device with a bounded five-second delay.
 
 Request 1280 by 720 at ten frames per second, giving the five-read consensus an
 approximately half-second target. Decode and convert each frame to a tightly
-packed grayscale buffer. Load the same pinned, unmodified AprilTag
-WebAssembly glue and binary used by the browser manual-upload fallback into an
-isolated Node VM context whose asset fetch is satisfied only from checked-in
-local bytes. Frames, detections, and raw camera error details are not persisted
-or logged; logs contain only safe error classifications and a hash of the
-device name.
+packed grayscale buffer. Drain capture independently of detection and shipment
+requests. While one frame is being analyzed, keep only the newest waiting frame.
+Superseded frames never count toward confirmation or re-arming. Preview sampling
+and the last-frame timestamp follow capture even when processing falls behind.
+
+A dedicated worker loads the same pinned, unmodified AprilTag WebAssembly
+glue and binary used by the browser manual-upload fallback into an isolated
+Node VM context. The worker reads assets only from the packaged local files.
+It searches for tag outlines at half resolution (`quadDecimate: 2`) and uses
+the full grayscale image to decode them. A five-second worker timeout closes
+the detector and lets the existing camera retry cycle start a new worker.
+Closing capture discards pending frames. No frames or raw detector errors
+are written to disk or logs.
 
 Retain five matching detections before confirmation, five empty frames before
 re-arming, corrected-read acceptance only for tags in the current ready-order
-snapshot, and one visible parcel at a time. Refresh the local known-tag set at
-most every five seconds; this reads only memory and the local mutation ledger.
-Only a confirmed tag invokes the existing authoritative resolution service and
-therefore the seller API.
+snapshot, and one visible parcel at a time. Only corrected reads need a
+local known-tag lookup. Cache that set for five seconds and invalidate it after
+a successful scan. Only a confirmed tag invokes the authoritative resolution
+service. During a shipment request the detector can observe the parcel leaving,
+but it cannot confirm or queue another shipment. The next parcel must receive
+five matching reads after the request finishes.
 
 Automatic mode completes the existing guarded shipment mutation with no open
 browser. Review mode pauses background detection after an exact match until the

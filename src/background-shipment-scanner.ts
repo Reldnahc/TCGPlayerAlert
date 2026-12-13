@@ -101,6 +101,12 @@ interface ActiveCapture {
   readonly promise: Promise<void>;
 }
 
+interface DetectionFrame {
+  readonly frame: CameraFrame;
+  readonly capturedAt: string;
+  readonly duringScan: boolean;
+}
+
 export class BackgroundShipmentScanner {
   private readonly settings: BackgroundShipmentScannerOptions["settings"];
   private readonly camera: CameraCaptureAdapter;
@@ -111,6 +117,7 @@ export class BackgroundShipmentScanner {
   private readonly now: () => Date;
   private readonly previewEncoder: (frame: CameraFrame) => Promise<Uint8Array>;
   private active: ActiveCapture | undefined;
+  private scanInFlight: Promise<void> | undefined;
   private retryAfter = 0;
   private knownTagIds = new Set<number>();
   private knownTagIdsFetchedAt = 0;
@@ -158,7 +165,6 @@ export class BackgroundShipmentScanner {
       }
     } finally {
       await this.stopCapture();
-      this.detector.close();
     }
   }
 
@@ -290,42 +296,95 @@ export class BackgroundShipmentScanner {
     deviceId: string,
     signal: AbortSignal,
   ): Promise<void> {
+    const stop = new AbortController();
+    const captureSignal = AbortSignal.any([signal, stop.signal]);
     let receivedFrame = false;
-    for await (const frame of this.camera.frames({ deviceId }, signal)) {
-      signal.throwIfAborted();
-      receivedFrame = true;
-      await this.processFrame(frame, signal);
-    }
-    if (!signal.aborted) {
-      throw new Error(
-        receivedFrame
-          ? "The camera stream ended."
-          : "The camera stream returned no frames.",
-      );
+    let latest: DetectionFrame | undefined;
+    let detecting: Promise<void> | undefined;
+    let detectionFailure: unknown;
+
+    // Only this loop calls the detector. While it is busy the camera keeps
+    // draining, replacing the single pending frame instead of building a FIFO.
+    const detectLatest = async (first: DetectionFrame) => {
+      try {
+        let next: DetectionFrame | undefined = first;
+        while (next !== undefined && !captureSignal.aborted) {
+          await this.processFrame(next, captureSignal, signal);
+          next = latest;
+          latest = undefined;
+        }
+      } catch (error) {
+        detectionFailure = error;
+        stop.abort();
+      } finally {
+        detecting = undefined;
+      }
+    };
+
+    try {
+      for await (const frame of this.camera.frames(
+        { deviceId },
+        captureSignal,
+      )) {
+        captureSignal.throwIfAborted();
+        receivedFrame = true;
+        const now = this.now();
+        this.capturePreview(frame, now);
+        const capturedAt = now.toISOString();
+        this.statusValue = {
+          ...this.statusValue,
+          state: this.waitingForReview()
+            ? "waiting-for-review"
+            : this.scanInFlight === undefined
+              ? "running"
+              : "processing",
+          lastFrameAt: capturedAt,
+          previewFrameAt: this.previewSource?.capturedAt,
+        };
+        if (this.waitingForReview()) continue;
+        const duringScan = this.scanInFlight !== undefined;
+        if (detecting === undefined) {
+          detecting = detectLatest({ frame, capturedAt, duringScan });
+        } else {
+          // The adapter may release or reuse its pixels after this iteration.
+          latest = {
+            frame: { ...frame, grayscale: Uint8Array.from(frame.grayscale) },
+            capturedAt,
+            duringScan,
+          };
+        }
+      }
+      if (!signal.aborted) {
+        throw new Error(
+          receivedFrame
+            ? "The camera stream ended."
+            : "The camera stream returned no frames.",
+        );
+      }
+    } catch (error) {
+      throw detectionFailure ?? error;
+    } finally {
+      stop.abort();
+      latest = undefined;
+      this.detector.close();
+      await detecting;
+      // A camera failure must not interrupt a shipment already submitted.
+      await this.scanInFlight;
     }
   }
 
   private async processFrame(
-    frame: CameraFrame,
-    signal: AbortSignal,
+    { frame, capturedAt, duringScan }: DetectionFrame,
+    captureSignal: AbortSignal,
+    shipmentSignal: AbortSignal,
   ): Promise<void> {
-    const capturedAt = this.now();
-    this.capturePreview(frame, capturedAt);
-    this.statusValue = {
-      ...this.statusValue,
-      state:
-        this.statusValue.state === "waiting-for-review"
-          ? "waiting-for-review"
-          : "running",
-      lastFrameAt: capturedAt.toISOString(),
-      ...(this.previewSource === undefined
-        ? {}
-        : { previewFrameAt: this.previewSource.capturedAt }),
-      issue: undefined,
-    };
-    if (this.statusValue.state === "waiting-for-review") return;
+    if (this.waitingForReview()) return;
+    const busy = duringScan || this.scanInFlight !== undefined;
     const detections = await this.detector.detect(frame);
-    signal.throwIfAborted();
+    captureSignal.throwIfAborted();
+    if (this.waitingForReview()) return;
+    if (this.statusValue.issue !== undefined)
+      this.statusValue = { ...this.statusValue, issue: undefined };
     if (detections.length === 0) {
       this.observeEmptyFrame();
       return;
@@ -344,8 +403,11 @@ export class BackgroundShipmentScanner {
     if (detection === undefined) return;
     this.statusValue = {
       ...this.statusValue,
-      lastDetectionAt: this.now().toISOString(),
+      lastDetectionAt: capturedAt,
     };
+    // A second parcel must still be in view after the prior request settles.
+    // Never enqueue a shipment based on an old view of the bench.
+    if (busy) return;
     if (detection.tagId === this.statusValue.latchedTagId) {
       this.statusValue = {
         ...this.statusValue,
@@ -353,7 +415,11 @@ export class BackgroundShipmentScanner {
       };
       return;
     }
-    await this.refreshKnownTags();
+    // Only error-corrected detections need the local assignment lookup.
+    if (detection.hammingDistance !== 0) {
+      await this.refreshKnownTags();
+      captureSignal.throwIfAborted();
+    }
     const observation = observeShipmentTagDetection(
       this.statusValue.consensus,
       detection,
@@ -371,16 +437,25 @@ export class BackgroundShipmentScanner {
       consensus: emptyShipmentTagConsensus(),
       latchedTagId: observation.confirmedTagId,
     };
+    const tagId = observation.confirmedTagId;
+    this.scanInFlight = this.resolveTag(tagId, shipmentSignal).finally(() => {
+      this.scanInFlight = undefined;
+    });
+  }
+
+  private waitingForReview(): boolean {
+    return this.statusValue.state === "waiting-for-review";
+  }
+
+  private async resolveTag(tagId: number, signal: AbortSignal): Promise<void> {
     try {
-      const result = await this.scanner.scan(
-        observation.confirmedTagId,
-        signal,
-      );
+      const result = await this.scanner.scan(tagId, signal);
+      if (signal.aborted) return;
       this.recordResult(result);
       if (this.soundEnabled) this.cue.play(result);
       this.knownTagIdsFetchedAt = 0;
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted) return;
       if (this.soundEnabled) this.cue.failure();
       this.statusValue = {
         ...this.statusValue,
@@ -390,7 +465,7 @@ export class BackgroundShipmentScanner {
       };
       this.logger.error("shipment-camera.scan-failed", {
         errorCode: safeErrorCode(error),
-        tagId: observation.confirmedTagId,
+        tagId,
       });
     }
   }

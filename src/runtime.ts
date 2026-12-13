@@ -80,7 +80,7 @@ import {
   JsonShipmentTagRegistry,
   shipmentTagAssignmentsPath,
 } from "./shipment-tags.js";
-import { WasmShipmentTagDetector } from "./background-april-tag-detector.js";
+import { WorkerShipmentTagDetector } from "./worker-shipment-tag-detector.js";
 import { BackgroundShipmentScanner } from "./background-shipment-scanner.js";
 import { NodeAvCameraCapture } from "./camera-capture.js";
 import {
@@ -550,7 +550,7 @@ export function createBackgroundShipmentScanner(
   return new BackgroundShipmentScanner({
     settings: async () => (await loadConfig(configPath)).shipmentScanner,
     camera: new NodeAvCameraCapture(),
-    detector: new WasmShipmentTagDetector(),
+    detector: new WorkerShipmentTagDetector(),
     scanner,
     logger,
   });

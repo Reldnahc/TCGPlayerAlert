@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import type { ShipmentTagDetector } from "../src/background-april-tag-detector.js";
 import {
@@ -90,6 +91,201 @@ describe("background shipment scanner", () => {
     await running;
   });
 
+  it("keeps only the newest waiting frame and updates previews while detection is blocked", async () => {
+    const camera = new ManualCamera();
+    const gate = deferred();
+    const seen: number[] = [];
+    const detector: ShipmentTagDetector = {
+      async detect(input) {
+        seen.push(Number(input.grayscale[0]));
+        if (seen.length === 1) await gate.promise;
+        return [{ tagId: 7, hammingDistance: 0, corners: [] }];
+      },
+      close: () => gate.resolve(),
+    };
+    const scan = vi.fn().mockResolvedValue({ state: "no-match", tagId: 7 });
+    let time = Date.parse("2026-08-10T12:00:00.000Z");
+    const scanner = new BackgroundShipmentScanner({
+      settings: () => Promise.resolve(settings),
+      camera,
+      detector,
+      scanner: resolver(scan),
+      logger,
+      now: () => new Date(time),
+      previewEncoder: (input) => Promise.resolve(input.grayscale),
+    });
+    const controller = new AbortController();
+    const running = scanner.run(controller.signal);
+    try {
+      for (let n = 1; n <= 21; n++) {
+        time += 100;
+        await camera.show(n);
+      }
+      expect(seen).toEqual([1]);
+      expect(scanner.cameraStatus().lastFrameAt).toBe(
+        new Date(time).toISOString(),
+      );
+      expect((await scanner.cameraPreview())?.bytes[0]).toBe(21);
+      gate.resolve();
+      await nextTurn();
+      expect(seen).toEqual([1, 21]);
+      expect(scanner.cameraStatus().consensus.matchingReads).toBe(2);
+      await camera.show(22, 2);
+      expect(scan).not.toHaveBeenCalled();
+      await camera.show(23);
+      expect(scan).toHaveBeenCalledOnce();
+    } finally {
+      controller.abort();
+      await running;
+    }
+  });
+
+  it("continues detecting during a slow shipment without queuing stale parcels or repeating a tag", async () => {
+    const camera = new ManualCamera();
+    const gate = deferred();
+    const detect = vi.fn((input: CameraFrame) => {
+      const tagId = Number(input.grayscale[0]);
+      return Promise.resolve(
+        tagId === 0 ? [] : [{ tagId, hammingDistance: 0, corners: [] }],
+      );
+    });
+    const scan = vi.fn(async (tagId: number) => {
+      await gate.promise;
+      return { state: "no-match" as const, tagId };
+    });
+    const scanner = new BackgroundShipmentScanner({
+      settings: () => Promise.resolve(settings),
+      camera,
+      detector: { detect, close: vi.fn() },
+      scanner: resolver(scan),
+      logger,
+    });
+    const controller = new AbortController();
+    const running = scanner.run(controller.signal);
+    try {
+      await camera.show(7, 5);
+      expect(scan).toHaveBeenCalledOnce();
+      await camera.show(7, 6);
+      await camera.show(18, 6);
+      expect(detect).toHaveBeenCalledTimes(17);
+      expect(scanner.cameraStatus()).toMatchObject({
+        state: "processing",
+        latchedTagId: 7,
+      });
+      expect(scan).toHaveBeenCalledOnce();
+      gate.resolve();
+      await nextTurn();
+      expect(scanner.cameraStatus().state).toBe("running");
+      await camera.show(7, 5);
+      await camera.show(18, 4);
+      expect(scan).toHaveBeenCalledOnce();
+      await camera.show(18);
+      expect(scan.mock.calls.map(([tagId]) => tagId)).toEqual([7, 18]);
+      await camera.show(0, 4);
+      expect(scanner.cameraStatus().latchedTagId).toBe(18);
+      await camera.show(0);
+      expect(scanner.cameraStatus().latchedTagId).toBeUndefined();
+      await camera.show(18, 5);
+      expect(scan).toHaveBeenCalledTimes(3);
+    } finally {
+      gate.resolve();
+      controller.abort();
+      await running;
+    }
+  });
+
+  it("checks the local tag set only for corrected reads and never confirms an unknown correction", async () => {
+    const camera = new ManualCamera();
+    const scan = vi.fn().mockResolvedValue({ state: "no-match", tagId: 18 });
+    const service = resolver(scan);
+    const status = vi.spyOn(service, "status");
+    const scanner = new BackgroundShipmentScanner({
+      settings: () => Promise.resolve(settings),
+      camera,
+      detector: {
+        detect: (input) => {
+          const tagId = Number(input.grayscale[0]);
+          return Promise.resolve([
+            { tagId, hammingDistance: tagId === 7 ? 0 : 1, corners: [] },
+          ]);
+        },
+        close: vi.fn(),
+      },
+      scanner: service,
+      logger,
+    });
+    const controller = new AbortController();
+    const running = scanner.run(controller.signal);
+    try {
+      await camera.show(7, 3);
+      expect(status).not.toHaveBeenCalled();
+      await camera.show(29, 5);
+      expect(scan).not.toHaveBeenCalled();
+      await camera.show(18, 5);
+      expect(status).toHaveBeenCalledOnce();
+      expect(scan).toHaveBeenCalledExactlyOnceWith(18, expect.any(AbortSignal));
+    } finally {
+      controller.abort();
+      await running;
+    }
+  });
+
+  it("drops pending work when the camera stops during detection", async () => {
+    const camera = new ManualCamera();
+    const gate = deferred();
+    const detect = vi.fn(async () => {
+      await gate.promise;
+      return [{ tagId: 7, hammingDistance: 0, corners: [] }];
+    });
+    const close = vi.fn(() => gate.resolve());
+    const scan = vi.fn();
+    const scanner = new BackgroundShipmentScanner({
+      settings: () => Promise.resolve(settings),
+      camera,
+      detector: { detect, close },
+      scanner: resolver(scan),
+      logger,
+    });
+    const controller = new AbortController();
+    const running = scanner.run(controller.signal);
+    try {
+      await camera.show(7, 6);
+    } finally {
+      controller.abort();
+      await running;
+    }
+    expect(close).toHaveBeenCalledOnce();
+    expect(detect).toHaveBeenCalledOnce();
+    expect(scan).not.toHaveBeenCalled();
+    expect(await scanner.cameraPreview()).toBeUndefined();
+  });
+
+  it("closes the stream and reports a failed detector even if no further frame arrives", async () => {
+    const camera = new ManualCamera();
+    const close = vi.fn();
+    const scanner = new BackgroundShipmentScanner({
+      settings: () => Promise.resolve(settings),
+      camera,
+      detector: {
+        detect: () => Promise.reject(new Error("synthetic failure")),
+        close,
+      },
+      scanner: resolver(vi.fn()),
+      logger,
+    });
+    const controller = new AbortController();
+    const running = scanner.run(controller.signal);
+    try {
+      await camera.show(7);
+      await waitUntil(() => scanner.cameraStatus().state === "error");
+      expect(close).toHaveBeenCalledOnce();
+      expect(await scanner.cameraPreview()).toBeUndefined();
+    } finally {
+      controller.abort();
+      await running;
+    }
+  });
+
   it("publishes one cached in-memory preview without giving camera ownership to the browser", async () => {
     const previewEncoder = vi.fn(() =>
       Promise.resolve(new Uint8Array([0xff, 0xd8, 0xff, 0xd9])),
@@ -128,6 +324,49 @@ describe("background shipment scanner", () => {
     expect(await scanner.cameraPreview()).toBeUndefined();
   });
 });
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+class ManualCamera implements CameraCaptureAdapter {
+  private next: ((frame: CameraFrame | undefined) => void) | undefined;
+
+  discover() {
+    return Promise.resolve({ cameras: [] });
+  }
+
+  async *frames(_settings: { readonly deviceId: string }, signal: AbortSignal) {
+    const stop = () => this.next?.(undefined);
+    signal.addEventListener("abort", stop);
+    try {
+      while (!signal.aborted) {
+        const input = await new Promise<CameraFrame | undefined>((resolve) => {
+          this.next = resolve;
+        });
+        this.next = undefined;
+        if (input === undefined) return;
+        yield input;
+        // An adapter can reuse this storage as soon as capture advances.
+        input.grayscale.fill(0);
+      }
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
+  async show(value: number, count = 1) {
+    for (let n = 0; n < count; n++) {
+      await waitUntil(() => this.next !== undefined);
+      this.next?.({ ...frame, grayscale: new Uint8Array(4).fill(value) });
+      await nextTurn();
+    }
+  }
+}
 
 class SyntheticCamera implements CameraCaptureAdapter {
   constructor(private readonly count: number) {}

@@ -109,7 +109,8 @@ async function createVendorDetector(): Promise<VendorDetector> {
     throw new Error("The AprilTag 36h11 detector could not be configured.");
   }
   detector.setParameters({
-    quadDecimate: 1,
+    // Find candidate quads at half resolution, then decode the original pixels.
+    quadDecimate: 2,
     quadSigma: 0,
     refineEdges: true,
     decodeSharpening: 0.25,
