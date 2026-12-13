@@ -426,6 +426,57 @@ describe("shipped-sale replenishment", () => {
       jobs: [{ status: "review-required" }],
     });
   });
+  it("shares an unshipped check across SKUs but requires a fresh confirmation for each replacement", async () => {
+    const f = await fixture(5);
+    const otherId = "00000000-0000-4000-8000-000000000002";
+    const otherIdentities = [
+      {
+        namespace: "tcgplayer.sku",
+        value: "457",
+        precision: "exact-variant" as const,
+      },
+      {
+        namespace: "tcgplayer.product",
+        value: "124",
+        precision: "product" as const,
+      },
+    ];
+    const local = new LocalInventoryService(f.store, {
+      id: () => otherId,
+      now: () => f.clock.now,
+    });
+    await local.add({
+      displayName: "Second synthetic pack",
+      quantity: 3,
+      catalogIdentities: otherIdentities,
+      attributes: {},
+    });
+    await f.enable();
+    await f.service.configure(otherId, {
+      enabled: true,
+      targetQuantity: 1,
+      price: 2,
+    });
+    await f.local.deductSale({
+      ref: { connectionId: "tcgplayer-main", remoteId: "MULTI-SKU" },
+      lines: [
+        { quantity: 1, catalogIdentities: identities },
+        { quantity: 1, catalogIdentities: otherIdentities },
+      ],
+    });
+    f.remote.quantity = 0;
+    await f.service.runOne();
+    await f.service.runOne();
+    expect(f.gateway.isShipped).toHaveBeenCalledTimes(1);
+    expect(f.submit).not.toHaveBeenCalled();
+    f.advance();
+    f.remote.shipped = true;
+    await f.service.runOne();
+    f.remote.quantity = 0;
+    await f.service.runOne();
+    expect(f.gateway.isShipped).toHaveBeenCalledTimes(3);
+    expect(f.submit).toHaveBeenCalledTimes(2);
+  });
   it("retries only verification reads and waits for every tracked order", async () => {
     const f = await fixture(5);
     await f.enable();
@@ -440,6 +491,9 @@ describe("shipped-sale replenishment", () => {
     f.advance();
     f.gateway.isShipped.mockRejectedValueOnce(new Error("read failed"));
     await f.service.runOne();
+    expect(f.gateway.isShipped).toHaveBeenLastCalledWith(
+      expect.objectContaining({ remoteId: "SECOND" }),
+    );
     expect(f.submit).not.toHaveBeenCalled();
     f.advance();
     f.remote.shipped = true;

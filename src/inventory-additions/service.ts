@@ -55,6 +55,13 @@ export interface InventoryAdditionPreviewOptions {
   readonly forceRefresh?: boolean;
 }
 
+export interface ReplenishmentPricingSelection {
+  readonly product: CatalogProductDetails;
+  readonly productConditionId: number;
+  readonly sellerKey: string;
+  readonly currentQuantity: number;
+}
+
 export type CatalogMatchKind = "exact" | "variant" | "related";
 
 export interface CatalogSearchProduct extends CatalogProductSummary {
@@ -594,7 +601,7 @@ export class InventoryAdditionService {
     if (issues.length > 0) throw new ConfigurationError(issues);
     const rules = parseInventoryPricingRules(source?.rules);
     if (options.forceRefresh === true) {
-      this.invalidateSelectionData(productId);
+      this.invalidateSelectionData(productId, productConditionId);
     }
     const product = await this.getProduct(productId);
     const sku = product.skus.find(
@@ -694,6 +701,54 @@ export class InventoryAdditionService {
         ? pricing.reason
         : "TCGplayer marks this product as unavailable for seller listings.",
     });
+  }
+
+  // The relist gateway just validated this product and both seller channels.
+  // Quote it without creating a queueable preview or caching the live reads.
+  async priceForReplenishment(
+    {
+      product,
+      productConditionId,
+      sellerKey,
+      currentQuantity,
+    }: ReplenishmentPricingSelection,
+    value: unknown,
+  ): Promise<number> {
+    const rules = parseInventoryPricingRules(value);
+    const sku = product.skus.find(
+      (candidate) => candidate.productConditionId === productConditionId,
+    );
+    if (
+      !product.sellerListable ||
+      sku === undefined ||
+      sellerKey !== this.currentSellerKey()
+    )
+      throw new ConfigurationError([
+        "The selected SKU or seller is unavailable.",
+      ]);
+    const conditions = allowedConditions(sku.condition, rules.conditionPolicy);
+    if (conditions === undefined)
+      throw new ConfigurationError([
+        "The selected SKU uses an unsupported condition.",
+      ]);
+    const [comparisons, marketPrice] = await Promise.all([
+      this.loadComparisons(product, sku, conditions),
+      this.loadSkuMarketPrice(productConditionId),
+    ]);
+    const pricing = calculateInventoryAdditionPrice(
+      product,
+      sku,
+      currentQuantity,
+      comparisons.products.flatMap((item) => item.listings),
+      marketPrice,
+      sellerKey,
+      rules,
+    );
+    if (!pricing.queueable)
+      throw new ConfigurationError([
+        `Auto-relist pricing is unavailable: ${pricing.reason}`,
+      ]);
+    return pricing.proposedPrice;
   }
 
   async prepareStockRepair(
@@ -897,14 +952,7 @@ export class InventoryAdditionService {
     ]);
     const cached = this.comparisonSnapshots.get(key);
     if (cached !== undefined) return cached.value;
-    const value = this.client.searchMarketplaceProducts({
-      productIds: [product.productId],
-      conditions,
-      printings: [sku.printing],
-      languages: [sku.language],
-      channelId: 0,
-      limit: 24,
-    });
+    const value = this.loadComparisons(product, sku, conditions);
     this.comparisonSnapshots.set(key, {
       expiresAt: this.now().getTime() + this.previewLifetimeMs,
       value,
@@ -915,6 +963,21 @@ export class InventoryAdditionService {
       }
     });
     return value;
+  }
+
+  private loadComparisons(
+    product: CatalogProductDetails,
+    sku: CatalogProductSku,
+    conditions: readonly string[],
+  ): Promise<SearchMarketplaceProductsResult> {
+    return this.client.searchMarketplaceProducts({
+      productIds: [product.productId],
+      conditions,
+      printings: [sku.printing],
+      languages: [sku.language],
+      channelId: 0,
+      limit: 24,
+    });
   }
 
   private skuMarketPriceSnapshot(
@@ -964,13 +1027,16 @@ export class InventoryAdditionService {
     }
   }
 
-  private invalidateSelectionData(productId: number): void {
+  private invalidateSelectionData(
+    productId: number,
+    productConditionId: number,
+  ): void {
     this.catalogProducts.delete(productId);
     const prefix = `[${String(productId)},`;
     for (const key of this.comparisonSnapshots.keys()) {
       if (key.startsWith(prefix)) this.comparisonSnapshots.delete(key);
     }
-    this.skuMarketPriceSnapshots.clear();
+    this.skuMarketPriceSnapshots.delete(productConditionId);
   }
 
   private currentSellerKey(): string {
@@ -986,6 +1052,7 @@ export class InventoryAdditionService {
       this.catalogSearches.clear();
       this.catalogProducts.clear();
       this.comparisonSnapshots.clear();
+      this.skuMarketPriceSnapshots.clear();
     }
     this.activeSellerKey = sellerKey;
     return sellerKey;

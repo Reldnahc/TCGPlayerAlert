@@ -53,6 +53,10 @@ after the queue applies the change to verify the live price; saving alone does
 not confirm that the marketplace has accepted it.
 Completed price-update jobs invalidate the cached snapshot on the next
 **Update preview**, including updates applied by a separate worker process.
+Fixed-price, custom, secondary-channel, and unsupported-condition rows skip
+profile comparison and SKU market-price requests. **Use profile** fetches
+missing pricing data when an override is cleared. The service verifies up to
+four high-shipping comparisons at a time.
 
 Prices backed by the configured number of distinct sellers within the support
 window bypass the automatic-decrease guard. Support must back the selected
@@ -156,11 +160,15 @@ The app retries only the verification reads and sends the listing request once.
 
 Only new sales recorded after enabling qualify. After the marketplace confirms
 all tracked orders shipped or delivered, the inventory worker replaces sold
-units up to the public limit and available local stock. Listings on other
+units up to the public limit and available local stock. Rules for the same
+seller and order share a pending shipment result for up to one minute.
+Each replacement requires fresh shipment confirmation. Listings on other
 connected marketplaces reserve stock; unreadable inventory stops verification.
 Profile prices are recalculated from fresh comparisons for every replacement,
 using the current saved profile and the default listing settings' shipping
-estimate. Missing profiles or unavailable pricing stop submission. Existing
+estimate. Pricing uses the product and seller quantities just verified for
+that SKU. The executor still checks live stock before submission.
+Missing profiles or unavailable pricing stop submission. Existing
 rules retain their manual prices. A saved fixed-price override takes precedence.
 This feature
 limits visible quantity, not purchases per buyer.

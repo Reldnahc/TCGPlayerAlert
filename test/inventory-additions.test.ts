@@ -884,6 +884,95 @@ describe("inventory additions", () => {
     expect(searchMarketplaceProducts).toHaveBeenCalledTimes(16);
   });
 
+  it("prices a validated relist with only fresh competitor and exact SKU price reads", async () => {
+    const getCatalogProduct = vi.fn(() => Promise.resolve(product));
+    const searchMarketplaceProducts = vi.fn(() =>
+      Promise.resolve(searchResult([listing()])),
+    );
+    const getSkuMarketPrices = vi.fn(() => Promise.resolve({ prices: [] }));
+    const service = new InventoryAdditionService({
+      sellerKey: "synthetic-seller",
+      client: {
+        searchCatalogProducts: vi.fn(),
+        getCatalogProduct,
+        searchMarketplaceProducts,
+        getSkuMarketPrices,
+      },
+    });
+    const selection = {
+      product,
+      productConditionId: 456,
+      currentQuantity: 0,
+      sellerKey: "synthetic-seller",
+    };
+    const rules = additionPricingRules();
+    expect(await service.priceForReplenishment(selection, rules)).toBe(2);
+    searchMarketplaceProducts.mockResolvedValueOnce(
+      searchResult([listing({ price: 3 })]),
+    );
+    expect(await service.priceForReplenishment(selection, rules)).toBe(3);
+    await expect(
+      service.priceForReplenishment(
+        { ...selection, sellerKey: "changed" },
+        rules,
+      ),
+    ).rejects.toMatchObject({
+      issues: ["The selected SKU or seller is unavailable."],
+    });
+    expect(getCatalogProduct).not.toHaveBeenCalled();
+    expect(searchMarketplaceProducts).toHaveBeenCalledTimes(2);
+    expect(searchMarketplaceProducts).toHaveBeenCalledWith(
+      expect.objectContaining({
+        productIds: [123],
+        conditions: ["Near Mint", "Lightly Played", "Moderately Played"],
+      }),
+    );
+    expect(getSkuMarketPrices).toHaveBeenCalledTimes(2);
+    expect(getSkuMarketPrices).toHaveBeenCalledWith({
+      productConditionIds: [456],
+    });
+  });
+
+  it("keeps unrelated SKU prices cached during a forced preview", async () => {
+    const getSkuMarketPrices = vi.fn(() => Promise.resolve({ prices: [] }));
+    const service = new InventoryAdditionService({
+      sellerKey: "synthetic-seller",
+      client: {
+        searchCatalogProducts: vi.fn(),
+        getCatalogProduct: () =>
+          Promise.resolve({
+            ...product,
+            skus: [
+              ...product.skus,
+              ...product.skus.map((sku) => ({
+                ...sku,
+                productConditionId: 457,
+                printing: "Foil",
+              })),
+            ],
+          }),
+        searchMarketplaceProducts: () =>
+          Promise.resolve(searchResult([listing()])),
+        getSkuMarketPrices,
+      },
+    });
+    const input = {
+      productId: 123,
+      productConditionId: 456,
+      addQuantity: 1,
+      rules: additionPricingRules(),
+    };
+    await service.preview(input);
+    await service.preview(
+      { ...input, productConditionId: 457 },
+      { forceRefresh: true },
+    );
+    await service.preview(input);
+    expect(getSkuMarketPrices).toHaveBeenCalledTimes(2);
+    await service.preview(input, { forceRefresh: true });
+    expect(getSkuMarketPrices).toHaveBeenCalledTimes(3);
+  });
+
   it("uses the configured minimum with a market fallback", async () => {
     const service = new InventoryAdditionService({
       sellerKey: "synthetic-seller",

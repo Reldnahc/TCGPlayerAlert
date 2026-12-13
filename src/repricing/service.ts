@@ -114,8 +114,18 @@ export class RepricingService {
       sellerConditionCounts.set(key, (sellerConditionCounts.get(key) ?? 0) + 1);
     }
 
+    const fixedPrices = (await this.options.fixedPrices?.()) ?? {};
+    const fixedPriceFor = ({ listing }: SellerListingContext) =>
+      fixedPrices[
+        `${String(listing.productConditionId)}:${String(listing.channelId)}`
+      ];
     const comparableSellerListings = sellerListings.filter(
-      (context) => !secondarySkus.has(context.listing.productConditionId),
+      (context) =>
+        !secondarySkus.has(context.listing.productConditionId) &&
+        fixedPriceFor(context) === undefined &&
+        context.listing.customData.customListingId === undefined &&
+        allowedConditions(context.listing.condition, rules.conditionPolicy) !==
+          undefined,
     );
     await this.marketplace.prepareComparisons(
       snapshot,
@@ -139,7 +149,6 @@ export class RepricingService {
       detail: "Calculating proposed changes",
     });
 
-    const fixedPrices = (await this.options.fixedPrices?.()) ?? {};
     const candidates = new Map<string, SellerPriceUpdate>();
     const updates = new Map<string, SellerPriceUpdate>();
     const manualUpdates = new Map<string, SellerPriceUpdate>();
@@ -148,88 +157,92 @@ export class RepricingService {
       const hasSecondaryInventory = secondarySkus.has(
         context.listing.productConditionId,
       );
-      const row = hasSecondaryInventory
-        ? skippedRow(
-            {
-              id: this.id(),
-              productId: context.product.productId,
-              productConditionId: context.listing.productConditionId,
-              productName: context.product.productName,
-              productLineName: context.product.productLineName,
-              setName: context.product.setName,
-              condition: context.listing.condition,
-              printing: context.listing.printing,
-              language: context.listing.language,
-              quantity: context.listing.quantity,
-              currentPrice: context.listing.price,
-              currentShipping: context.listing.shippingPrice,
-            },
-            "This SKU also has secondary-channel inventory, so reserve quantity cannot be changed safely.",
-          )
-        : (() => {
-            const conditions = allowedConditions(
-              context.listing.condition,
-              rules.conditionPolicy,
-            );
-            const recoveredSample =
-              conditions === undefined
-                ? undefined
-                : snapshot.comparisonRecoveries.get(
-                    comparisonRecoveryKey(context, conditions),
-                  );
-            const sample = recoveredSample ?? emptyComparisonSample();
-            const exactSkuMarketPrice = snapshot.skuMarketPrices.get(
-              context.listing.productConditionId,
-            );
-            const calculated = calculateRepricingRow(
-              context,
-              sample.listings,
-              sellerKey,
-              rules,
-              this.id(),
+      const fixedPrice = fixedPriceFor(context);
+      const row =
+        hasSecondaryInventory || fixedPrice !== undefined
+          ? skippedRow(
               {
-                ...(recoveredSample === undefined
-                  ? {}
-                  : comparisonEvidence(
-                      context,
-                      conditions ?? [],
-                      sample,
-                      sellerConditionCounts,
-                    )),
-                exactSkuMarketPriceResolved:
-                  snapshot.resolvedSkuMarketPrices.has(
-                    context.listing.productConditionId,
-                  ),
-                ...(exactSkuMarketPrice === undefined
-                  ? {}
-                  : { exactSkuMarketPrice }),
+                id: this.id(),
+                productId: context.product.productId,
+                productConditionId: context.listing.productConditionId,
+                productName: context.product.productName,
+                productLineName: context.product.productLineName,
+                setName: context.product.setName,
+                condition: context.listing.condition,
+                printing: context.listing.printing,
+                language: context.listing.language,
+                quantity: context.listing.quantity,
+                currentPrice: context.listing.price,
+                currentShipping: context.listing.shippingPrice,
               },
-            );
-            if (
-              conditions !== undefined &&
-              snapshot.exactComparisonFailures.has(
-                comparisonRecoveryKey(context, conditions),
-              ) &&
-              requiresExactShippingVerification(calculated, rules)
-            ) {
-              return {
-                ...calculated,
-                proposedPrice: calculated.currentPrice,
-                minimumApplied: false,
-                status: "skipped" as const,
-                reason:
-                  "Exact marketplace verification failed for a high-shipping reference. Refresh the preview before queuing this listing.",
-                queueable: false,
-              };
-            }
-            return sample.source === "exact"
-              ? {
+              fixedPrice !== undefined
+                ? "Fixed price overrides all profiles. Use profile to resume normal repricing."
+                : "This SKU also has secondary-channel inventory, so reserve quantity cannot be changed safely.",
+            )
+          : (() => {
+              const conditions = allowedConditions(
+                context.listing.condition,
+                rules.conditionPolicy,
+              );
+              const recoveredSample =
+                conditions === undefined
+                  ? undefined
+                  : snapshot.comparisonRecoveries.get(
+                      comparisonRecoveryKey(context, conditions),
+                    );
+              const sample = recoveredSample ?? emptyComparisonSample();
+              const exactSkuMarketPrice = snapshot.skuMarketPrices.get(
+                context.listing.productConditionId,
+              );
+              const calculated = calculateRepricingRow(
+                context,
+                sample.listings,
+                sellerKey,
+                rules,
+                this.id(),
+                {
+                  ...(recoveredSample === undefined
+                    ? {}
+                    : comparisonEvidence(
+                        context,
+                        conditions ?? [],
+                        sample,
+                        sellerConditionCounts,
+                      )),
+                  exactSkuMarketPriceResolved:
+                    snapshot.resolvedSkuMarketPrices.has(
+                      context.listing.productConditionId,
+                    ),
+                  ...(exactSkuMarketPrice === undefined
+                    ? {}
+                    : { exactSkuMarketPrice }),
+                },
+              );
+              if (
+                conditions !== undefined &&
+                snapshot.exactComparisonFailures.has(
+                  comparisonRecoveryKey(context, conditions),
+                ) &&
+                requiresExactShippingVerification(calculated, rules)
+              ) {
+                return {
                   ...calculated,
-                  comparisonSource: "exact" as const,
-                  reason: `${calculated.reason} Exact listing verification replaced a high-shipping batch reference.`,
-                }
-              : calculated;
-          })();
+                  proposedPrice: calculated.currentPrice,
+                  minimumApplied: false,
+                  status: "skipped" as const,
+                  reason:
+                    "Exact marketplace verification failed for a high-shipping reference. Refresh the preview before queuing this listing.",
+                  queueable: false,
+                };
+              }
+              return sample.source === "exact"
+                ? {
+                    ...calculated,
+                    comparisonSource: "exact" as const,
+                    reason: `${calculated.reason} Exact listing verification replaced a high-shipping batch reference.`,
+                  }
+                : calculated;
+            })();
       const removable =
         !hasSecondaryInventory &&
         context.listing.quantity > 0 &&
@@ -241,10 +254,6 @@ export class RepricingService {
           : context.listing.customData.customListingId !== undefined
             ? "Custom listings cannot be removed automatically."
             : undefined;
-      const fixedPrice =
-        fixedPrices[
-          `${String(context.listing.productConditionId)}:${String(context.listing.channelId)}`
-        ];
       const inventoryRow = {
         ...row,
         manualQueueable:
@@ -256,15 +265,7 @@ export class RepricingService {
         fixedPriceEligible: removable,
         ...(fixedPrice === undefined
           ? {}
-          : {
-              fixedPrice,
-              proposedPrice: fixedPrice,
-              status: "skipped" as const,
-              queueable: false,
-              minimumApplied: false,
-              reason:
-                "Fixed price overrides all profiles. Use profile to resume normal repricing.",
-            }),
+          : { fixedPrice, proposedPrice: fixedPrice }),
         ...(removalReason === undefined ? {} : { removalReason }),
       };
       if (removable) {

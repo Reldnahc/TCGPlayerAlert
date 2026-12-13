@@ -20,6 +20,8 @@ import {
   type SellerListingContext,
 } from "./pricing.js";
 
+const EXACT_COMPARISON_CONCURRENCY = 4;
+
 export type RepricingMarketplaceClient = Pick<
   TcgplayerSellerClient,
   "getSkuMarketPrices" | "listSellerInventory" | "searchMarketplaceProducts"
@@ -597,43 +599,50 @@ export class RepricingMarketplace {
       unit: "products",
       detail: "Verifying exact marketplace listings",
     });
+    const pending = suspicious.entries();
     const load = Promise.all(
-      [...suspicious].map(async ([recoveryKey, { context, conditions }]) => {
-        try {
-          const request = {
-            productId: context.product.productId,
-            conditions,
-            printings: [context.listing.printing],
-            languages: [context.listing.language],
-            channelIds: [0, 1],
-            listingTypes: ["standard"],
-            offset: 0,
-            limit: 50,
-            sort: "price+shipping",
-          } as const;
-          const result =
-            signal === undefined
-              ? await searchExact.call(this.client, request)
-              : await searchExact.call(this.client, request, { signal });
-          snapshot.comparisonRecoveries.set(
-            recoveryKey,
-            exactComparisonSample(result),
-          );
-          snapshot.exactComparisonFailures.delete(recoveryKey);
-        } catch (error) {
-          if (signal?.aborted === true) throw error;
-          snapshot.exactComparisonFailures.add(recoveryKey);
-        } finally {
-          completed += 1;
-          onProgress?.({
-            phase: "exact-comparisons",
-            completed,
-            total: suspicious.size,
-            unit: "products",
-            detail: "Verifying exact marketplace listings",
-          });
-        }
-      }),
+      Array.from(
+        { length: Math.min(suspicious.size, EXACT_COMPARISON_CONCURRENCY) },
+        async () => {
+          for (const [recoveryKey, { context, conditions }] of pending) {
+            signal?.throwIfAborted();
+            try {
+              const request = {
+                productId: context.product.productId,
+                conditions,
+                printings: [context.listing.printing],
+                languages: [context.listing.language],
+                channelIds: [0, 1],
+                listingTypes: ["standard"],
+                offset: 0,
+                limit: 50,
+                sort: "price+shipping",
+              } as const;
+              const result =
+                signal === undefined
+                  ? await searchExact.call(this.client, request)
+                  : await searchExact.call(this.client, request, { signal });
+              snapshot.comparisonRecoveries.set(
+                recoveryKey,
+                exactComparisonSample(result),
+              );
+              snapshot.exactComparisonFailures.delete(recoveryKey);
+            } catch (error) {
+              if (signal?.aborted === true) throw error;
+              snapshot.exactComparisonFailures.add(recoveryKey);
+            } finally {
+              completed += 1;
+              onProgress?.({
+                phase: "exact-comparisons",
+                completed,
+                total: suspicious.size,
+                unit: "products",
+                detail: "Verifying exact marketplace listings",
+              });
+            }
+          }
+        },
+      ),
     ).then(() => undefined);
     this.exactComparisonLoads.set(snapshot, load);
     try {

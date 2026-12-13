@@ -848,7 +848,7 @@ export function createReplenishmentService(
           id,
           name,
         })),
-      profilePrice: async (productId, productConditionId, profileId) => {
+      profilePrice: async (selection, profileId) => {
         const current = await configuration();
         const profile = current.repricingProfiles.find(
           (entry) => entry.id === profileId,
@@ -860,20 +860,10 @@ export function createReplenishmentService(
         const shipping = current.merchandiseProfiles.find(
           (entry) => entry.id === current.defaultMerchandiseProfileId,
         )?.estimatedShippingPrice;
-        const preview = await pricing.preview(
-          {
-            productId,
-            productConditionId,
-            addQuantity: 1,
-            rules: { ...profile, estimatedShippingPrice: shipping },
-          },
-          { forceRefresh: true },
-        );
-        if (!preview.queueable || preview.proposedPrice === undefined)
-          throw new ConfigurationError([
-            `Auto-relist pricing is unavailable: ${preview.reason}`,
-          ]);
-        return preview.proposedPrice;
+        return pricing.priceForReplenishment(selection, {
+          ...profile,
+          estimatedShippingPrice: shipping,
+        });
       },
       reservedElsewhere: async (item) => {
         const result = await marketplaces.inventory.listItem(

@@ -6,6 +6,7 @@ import {
 import type { LocalInventoryService } from "./local-inventory.js";
 import {
   MarketplaceValidationError,
+  orderRefKey,
   type ProviderOrderRef,
 } from "./marketplaces/identity.js";
 import {
@@ -16,6 +17,8 @@ import {
   type ReplenishmentRule,
   type ReplenishmentSnapshot,
 } from "./replenishment-contracts.js";
+
+const SHIPMENT_CHECK_INTERVAL_MS = 60_000;
 
 export class ReplenishmentVerificationError extends Error {
   constructor() {
@@ -46,6 +49,7 @@ export interface ReplenishmentGateway {
 }
 
 export class ReplenishmentService {
+  private readonly waitingUntil = new Map<string, number>();
   private readonly previews = new Map<
     string,
     { fingerprint: string; expires: number }
@@ -327,6 +331,38 @@ export class ReplenishmentService {
     });
   }
 
+  private async shipmentsConfirmed(
+    rule: ReplenishmentRule,
+    now: number,
+  ): Promise<boolean> {
+    // Multiple SKUs can share a sale. A recent negative can only delay
+    // another check. Every positive must be read live for this replacement.
+    const orders = new Map(
+      rule.tickets.map(
+        ({ ref }) =>
+          [JSON.stringify([rule.accountScope, orderRefKey(ref)]), ref] as const,
+      ),
+    );
+    for (const key of orders.keys()) {
+      if ((this.waitingUntil.get(key) ?? 0) > now) return false;
+    }
+    // Recheck the previous blocker first, before fetching already shipped orders.
+    const checks = [...orders].sort(
+      ([a], [b]) =>
+        Number(this.waitingUntil.has(b)) - Number(this.waitingUntil.has(a)),
+    );
+    for (const [key, until] of this.waitingUntil) {
+      if (until <= now) this.waitingUntil.delete(key);
+    }
+    for (const [key, ref] of checks) {
+      if (!(await this.gateway.isShipped(ref))) {
+        this.waitingUntil.set(key, now + SHIPMENT_CHECK_INTERVAL_MS);
+        return false;
+      }
+    }
+    return true;
+  }
+
   runOne(): Promise<boolean> {
     return this.local.withReplenishmentState(async (state, save) => {
       const now = this.now();
@@ -345,7 +381,8 @@ export class ReplenishmentService {
               r.status !== "review-required" &&
               r.tickets.length > 0 &&
               (r.checkedAt === undefined ||
-                now.getTime() - Date.parse(r.checkedAt) >= 60000),
+                now.getTime() - Date.parse(r.checkedAt) >=
+                  SHIPMENT_CHECK_INTERVAL_MS),
           )
           .sort((a, b) =>
             (a.checkedAt ?? "").localeCompare(b.checkedAt ?? ""),
@@ -410,16 +447,14 @@ export class ReplenishmentService {
       // Check every outstanding sale before publishing any replacement; order details stay in memory.
       let prepared: Awaited<ReturnType<ReplenishmentGateway["prepare"]>>;
       try {
-        for (const ticket of rule.tickets) {
-          if (!(await this.gateway.isShipped(ticket.ref))) {
-            await persist({
-              ...checked,
-              status: "waiting-shipment",
-              message:
-                "Waiting for the marketplace to confirm all tracked orders shipped.",
-            });
-            return true;
-          }
+        if (!(await this.shipmentsConfirmed(rule, now.getTime()))) {
+          await persist({
+            ...checked,
+            status: "waiting-shipment",
+            message:
+              "Waiting for the marketplace to confirm all tracked orders shipped.",
+          });
+          return true;
         }
         prepared = await this.gateway.prepare(
           item,

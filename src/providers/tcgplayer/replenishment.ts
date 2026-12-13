@@ -6,7 +6,10 @@ import {
   ReplenishmentVerificationError,
   type ReplenishmentGateway,
 } from "../../replenishment.js";
-import type { InventoryAdditionExecutor } from "../../inventory-additions.js";
+import type {
+  InventoryAdditionExecutor,
+  ReplenishmentPricingSelection,
+} from "../../inventory-additions.js";
 import type { MarketplaceConnectionRegistry } from "../../marketplaces/registry.js";
 import type { PriceUpdateQueueStore } from "../../price-update-queue.js";
 import { exactInventoryIds, readSellerSku } from "./inventory.js";
@@ -29,8 +32,7 @@ export function tcgplayerReplenishmentGateway(options: {
   readonly prices: Pick<PriceUpdateQueueStore, "fixedPrices">;
   readonly pricingProfiles?: ReplenishmentGateway["pricingProfiles"];
   readonly profilePrice?: (
-    productId: number,
-    skuId: number,
+    selection: ReplenishmentPricingSelection,
     profileId: string,
   ) => Promise<number>;
   readonly withIdleSku?: <T>(
@@ -64,7 +66,11 @@ export function tcgplayerReplenishmentGateway(options: {
       const { productId, skuId } = exactInventoryIds(item.catalogIdentities);
       const product = await options.client.getCatalogProduct({ productId });
       const sku = product.skus.find((s) => s.productConditionId === skuId);
-      if (sku === undefined || !product.sellerListable)
+      if (
+        product.productId !== productId ||
+        sku === undefined ||
+        !product.sellerListable
+      )
         throw new MarketplaceValidationError("The exact SKU is not listable.");
       const sellerKey = options.sellerKey();
       const [primary, secondary] = await Promise.all(
@@ -83,16 +89,28 @@ export function tcgplayerReplenishmentGateway(options: {
       const fixedPrice = (await options.prices.fixedPrices())[
         `${String(skuId)}:0`
       ];
+      const quantity = listing?.quantity ?? 0;
       if (pricingProfileId !== undefined && fixedPrice === undefined) {
         if (options.profilePrice === undefined)
           throw new MarketplaceValidationError(
             "Profile pricing is unavailable.",
           );
-        price = await options.profilePrice(productId, skuId, pricingProfileId);
+        price = await options.profilePrice(
+          {
+            product,
+            productConditionId: skuId,
+            sellerKey,
+            currentQuantity: quantity,
+          },
+          pricingProfileId,
+        );
       }
       const proposedPrice = fixedPrice ?? price;
-      const quantity = listing?.quantity ?? 0;
       const reservedQuantity = (await options.reservedElsewhere?.(item)) ?? 0;
+      if (options.sellerKey() !== sellerKey)
+        throw new MarketplaceValidationError(
+          "The connected seller changed during preparation.",
+        );
       return {
         quantity,
         price: proposedPrice,

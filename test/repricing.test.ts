@@ -215,6 +215,54 @@ describe("smart repricing", () => {
     },
   );
 
+  it("requests comparisons and SKU prices only for listings eligible for profile pricing", async () => {
+    const fixed = product(listing());
+    const custom = product(
+      listing({
+        productId: 101,
+        productConditionId: 1013,
+        customData: { customListingId: 42 },
+      }),
+    );
+    const unsupported = product(
+      listing({
+        productId: 102,
+        productConditionId: 1023,
+        condition: "Unknown",
+      }),
+    );
+    const regular = product(
+      listing({ productId: 103, productConditionId: 1033 }),
+    );
+    const skuPrices = vi.fn(getSkuMarketPrices);
+    const compare = vi.fn(() =>
+      Promise.resolve({ totalProducts: 0, products: [] }),
+    );
+    const service = new RepricingService({
+      sellerKey,
+      fixedPrices: () => Promise.resolve({ "1003:0": 9 }),
+      client: {
+        getSkuMarketPrices: skuPrices,
+        searchMarketplaceProducts: compare,
+        listSellerInventory: ({ channelId }) =>
+          Promise.resolve(
+            channelId === 0 ? [fixed, custom, unsupported, regular] : [],
+          ),
+      },
+    });
+    const preview = await service.preview(rules);
+    expect(preview.rows).toHaveLength(4);
+    expect(compare).toHaveBeenCalled();
+    for (const call of compare.mock.calls) {
+      expect(call).toContainEqual(
+        expect.objectContaining({ productIds: [103] }),
+      );
+    }
+    expect(skuPrices).toHaveBeenCalledExactlyOnceWith({
+      productConditionIds: [1033],
+    });
+  });
+
   it("keeps fixed-price rows visible across profiles and excludes them from scheduled or manual updates", async () => {
     let fixed: Readonly<Record<string, number>> = { "1003:0": 9 };
     let own = product(listing());
@@ -1776,6 +1824,61 @@ describe("smart repricing", () => {
     });
     expect(second.marketplaceSnapshot.source).toBe("cache");
     expect(searchMarketplaceProductListings).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds concurrent exact checks even when every batch reference has high shipping", async () => {
+    const own = Array.from({ length: 13 }, (_, index) =>
+      listing({
+        productId: 100 + index,
+        productConditionId: 1003 + index,
+        conditionId: 2,
+        condition: "Lightly Played",
+        price: 0.47,
+        shippingPrice: 1.49,
+      }),
+    );
+    const competitors = own.map((entry) =>
+      product({
+        ...entry,
+        listingId: 2,
+        listingType: "standard",
+        sellerKey: "competitor",
+        price: 1.21,
+        shippingPrice: 3.99,
+      }),
+    );
+    let active = 0;
+    let peak = 0;
+    const checked = new Set<number>();
+    const service = new RepricingService({
+      sellerKey,
+      client: {
+        getSkuMarketPrices,
+        listSellerInventory: ({ channelId }) =>
+          Promise.resolve(channelId === 0 ? own.map(product) : []),
+        searchMarketplaceProducts: ({ channelId }) =>
+          Promise.resolve(
+            channelId === 0
+              ? { totalProducts: competitors.length, products: competitors }
+              : { totalProducts: 0, products: [] },
+          ),
+        searchMarketplaceProductListings: async ({ productId }) => {
+          checked.add(productId);
+          active++;
+          peak = Math.max(peak, active);
+          await Promise.resolve();
+          active--;
+          return { productId, totalListings: 0, listings: [] };
+        },
+      },
+    });
+    await service.preview({
+      ...rules,
+      adjustmentCents: 1,
+      allowPriceIncreases: true,
+    });
+    expect(checked.size).toBe(own.length);
+    expect(peak).toBeLessThanOrEqual(4);
   });
 
   it("does not queue a high-shipping batch reference when exact verification fails", async () => {

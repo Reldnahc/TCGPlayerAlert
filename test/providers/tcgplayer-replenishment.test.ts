@@ -233,7 +233,16 @@ describe("TCGplayer replenishment adapter", () => {
     const first = await f.gateway.prepare(item, 99, "smart");
     expect(first.price).toBe(1.75);
     await first.submit(1);
-    expect(f.profilePrice).toHaveBeenCalledWith(123, 456, "smart");
+    expect(f.getCatalogProduct).toHaveBeenCalledTimes(1);
+    expect(f.profilePrice.mock.calls[0]).toMatchObject([
+      {
+        product: { productId: 123 },
+        productConditionId: 456,
+        sellerKey: "synthetic-seller",
+        currentQuantity: 0,
+      },
+      "smart",
+    ]);
     f.profilePrice.mockResolvedValue(2.25);
     const next = await f.gateway.prepare(item, 99, "smart");
     await next.submit(1);
