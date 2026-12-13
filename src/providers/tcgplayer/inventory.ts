@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
   parseInventoryItem,
   parseInventoryPage,
+  type CatalogIdentity,
   type InventoryItem,
   type InventoryMutator,
   type InventoryPage,
@@ -25,6 +26,7 @@ const CURRENCY = "USD";
 export type TcgplayerInventoryClient = Pick<
   TcgplayerSellerClient,
   | "listSellerInventory"
+  | "searchMarketplaceProducts"
   | "updateSellerPrices"
   | "addSellerInventory"
   | "removeSellerInventory"
@@ -35,16 +37,90 @@ interface TcgplayerInventoryRecord {
   readonly listing: MarketplaceListing;
 }
 
+export async function readSellerSku(
+  client: Pick<TcgplayerSellerClient, "searchMarketplaceProducts">,
+  sellerKey: string,
+  productId: number,
+  skuId: number,
+  channelId: number,
+  signal?: AbortSignal,
+): Promise<TcgplayerInventoryRecord | undefined> {
+  const result = await client.searchMarketplaceProducts(
+    { productIds: [productId], sellerKey, channelId, limit: 24 },
+    signal === undefined ? undefined : { signal },
+  );
+  const [product] = result.products;
+  if (
+    result.totalProducts !== result.products.length ||
+    result.products.length > 1 ||
+    (product !== undefined && product.productId !== productId)
+  )
+    throw new MarketplaceValidationError(
+      "Unexpected TCGplayer product search results.",
+    );
+  if (product === undefined) return undefined;
+  if (
+    product.listings.some(
+      (listing) =>
+        listing.productId !== productId ||
+        listing.sellerKey !== sellerKey ||
+        listing.channelId !== channelId,
+    )
+  )
+    throw new MarketplaceValidationError(
+      "TCGplayer returned listings outside the requested seller, product or channel.",
+    );
+  const matches = product.listings.filter(
+    (listing) => listing.productConditionId === skuId,
+  );
+  if (
+    matches.length > 1 ||
+    (matches.length === 0 && product.totalListings > product.listings.length)
+  )
+    throw new MarketplaceValidationError(
+      "The exact TCGplayer listing could not be resolved.",
+    );
+  const [listing] = matches;
+  return listing === undefined ? undefined : { product, listing };
+}
+
+function catalogId(
+  identities: readonly CatalogIdentity[],
+  namespace: string,
+  precision: CatalogIdentity["precision"],
+): number {
+  const matches = identities.filter((entry) => entry.namespace === namespace);
+  const [entry] = matches;
+  const id = Number(entry?.value);
+  if (
+    matches.length !== 1 ||
+    entry?.precision !== precision ||
+    !Number.isSafeInteger(id) ||
+    id < 1 ||
+    String(id) !== entry.value
+  )
+    throw new MarketplaceValidationError(
+      "TCGplayer requires a unique product and exact SKU link.",
+    );
+  return id;
+}
+
+export function exactInventoryIds(identities: readonly CatalogIdentity[]) {
+  return {
+    productId: catalogId(identities, "tcgplayer.product", "product"),
+    skuId: catalogId(identities, "tcgplayer.sku", "exact-variant"),
+  };
+}
+
 export class TcgplayerInventoryFacet
   implements InventoryReader, InventoryMutator
 {
   private readonly snapshots = new Map<
     string,
-    {
-      readonly records: readonly TcgplayerInventoryRecord[];
-      readonly byKey: ReadonlyMap<string, TcgplayerInventoryRecord>;
-    }
+    readonly TcgplayerInventoryRecord[]
   >();
+  // The stable inventory key contains the SKU and channel but not the product.
+  private readonly productIds = new Map<string, number>();
 
   constructor(
     private readonly client: TcgplayerInventoryClient,
@@ -76,7 +152,7 @@ export class TcgplayerInventoryFacet
       parsedCursor === undefined
         ? await this.readSnapshot(signal)
         : this.snapshots.get(snapshotId);
-    if (snapshot === undefined || offset > snapshot.records.length) {
+    if (snapshot === undefined || offset > snapshot.length) {
       throw new MarketplaceValidationError(
         "The TCGplayer inventory cursor is stale or invalid.",
       );
@@ -88,18 +164,56 @@ export class TcgplayerInventoryFacet
       }
       this.snapshots.set(snapshotId, snapshot);
     }
-    const records = snapshot.records.slice(offset, offset + query.pageSize);
+    const records = snapshot.slice(offset, offset + query.pageSize);
     const nextOffset = offset + records.length;
-    if (nextOffset >= snapshot.records.length)
-      this.snapshots.delete(snapshotId);
+    if (nextOffset >= snapshot.length) this.snapshots.delete(snapshotId);
     return parseInventoryPage({
-      items: records.map(({ product, listing }) =>
-        normalizeTcgplayerInventoryItem(product, listing),
-      ),
-      ...(nextOffset < snapshot.records.length
+      items: records.map((record) => this.observe(record)),
+      ...(nextOffset < snapshot.length
         ? { nextCursor: `snapshot/${snapshotId}/offset/${String(nextOffset)}` }
         : {}),
     });
+  }
+
+  private observe({
+    product,
+    listing,
+  }: TcgplayerInventoryRecord): InventoryItem {
+    const item = normalizeTcgplayerInventoryItem(product, listing);
+    this.productIds.delete(item.inventoryKey);
+    if (this.productIds.size >= 50_000) {
+      const oldest = this.productIds.keys().next().value;
+      if (oldest !== undefined) this.productIds.delete(oldest);
+    }
+    this.productIds.set(item.inventoryKey, product.productId);
+    return item;
+  }
+
+  async readItemListings(
+    identities: readonly CatalogIdentity[],
+    signal?: AbortSignal,
+  ): Promise<readonly InventoryItem[]> {
+    const { productId, skuId } = exactInventoryIds(identities);
+    const sellerKey = this.sellerKey();
+    const records = await Promise.all(
+      [0, 1].map((channel) =>
+        readSellerSku(
+          this.client,
+          sellerKey,
+          productId,
+          skuId,
+          channel,
+          signal,
+        ),
+      ),
+    );
+    if (this.sellerKey() !== sellerKey)
+      throw new MarketplaceValidationError(
+        "The connected seller changed during the inventory read.",
+      );
+    return records.flatMap((record) =>
+      record === undefined ? [] : [this.observe(record)],
+    );
   }
 
   async updateInventory(
@@ -112,12 +226,21 @@ export class TcgplayerInventoryFacet
       );
     }
     const identity = parseInventoryKey(input.inventoryKey);
-    const currentSnapshot = await this.readSnapshot(signal);
-    const record = currentSnapshot.byKey.get(input.inventoryKey);
-    if (
-      record?.listing.productConditionId !== identity.productConditionId ||
-      record.listing.channelId !== identity.channelId
-    ) {
+    const productId = this.productIds.get(input.inventoryKey);
+    if (productId === undefined)
+      throw new MarketplaceValidationError(
+        "Refresh the TCGplayer listing before changing it.",
+      );
+    const sellerKey = this.sellerKey();
+    const record = await readSellerSku(
+      this.client,
+      sellerKey,
+      productId,
+      identity.productConditionId,
+      identity.channelId,
+      signal,
+    );
+    if (record === undefined || this.sellerKey() !== sellerKey) {
       throw new MarketplaceValidationError(
         "The TCGplayer inventory item is unavailable or changed.",
       );
@@ -207,10 +330,9 @@ export class TcgplayerInventoryFacet
     );
   }
 
-  private async readSnapshot(signal?: AbortSignal): Promise<{
-    readonly records: readonly TcgplayerInventoryRecord[];
-    readonly byKey: ReadonlyMap<string, TcgplayerInventoryRecord>;
-  }> {
+  private async readSnapshot(
+    signal?: AbortSignal,
+  ): Promise<readonly TcgplayerInventoryRecord[]> {
     const sellerKey = this.sellerKey();
     const options = signal === undefined ? undefined : { signal };
     const [primary, secondary] = await Promise.all([
@@ -236,17 +358,17 @@ export class TcgplayerInventoryFacet
         .filter((listing) => listing.sellerKey === sellerKey)
         .map((listing) => ({ product, listing })),
     );
-    const byKey = new Map<string, TcgplayerInventoryRecord>();
+    const seen = new Set<string>();
     for (const record of records) {
       const key = inventoryKey(record.listing);
-      if (byKey.has(key)) {
+      if (seen.has(key)) {
         throw new MarketplaceValidationError(
           "TCGplayer returned duplicate inventory listings.",
         );
       }
-      byKey.set(key, record);
+      seen.add(key);
     }
-    return { records, byKey };
+    return records;
   }
 }
 

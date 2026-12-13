@@ -9,10 +9,8 @@ import {
 import type { InventoryAdditionExecutor } from "../../inventory-additions.js";
 import type { MarketplaceConnectionRegistry } from "../../marketplaces/registry.js";
 import type { PriceUpdateQueueStore } from "../../price-update-queue.js";
-import {
-  parseOrderDetail,
-  type InventoryItem,
-} from "../../marketplaces/contracts.js";
+import { exactInventoryIds, readSellerSku } from "./inventory.js";
+import { parseOrderDetail } from "../../marketplaces/contracts.js";
 import {
   orderRefKey,
   MarketplaceValidationError,
@@ -27,7 +25,6 @@ export function tcgplayerReplenishmentGateway(options: {
   >;
   readonly registry: MarketplaceConnectionRegistry;
   readonly executor: InventoryAdditionExecutor;
-  readonly readListings: () => Promise<readonly InventoryItem[]>;
   readonly wait?: (milliseconds: number) => Promise<void>;
   readonly prices: Pick<PriceUpdateQueueStore, "fixedPrices">;
   readonly pricingProfiles?: ReplenishmentGateway["pricingProfiles"];
@@ -64,26 +61,7 @@ export function tcgplayerReplenishmentGateway(options: {
       );
     },
     async prepare(item, price, pricingProfileId) {
-      const skuIds = item.catalogIdentities.filter(
-        (i) =>
-          i.namespace === "tcgplayer.sku" && i.precision === "exact-variant",
-      );
-      const productIds = item.catalogIdentities.filter(
-        (i) => i.namespace === "tcgplayer.product",
-      );
-      const skuId = Number(skuIds[0]?.value);
-      const productId = Number(productIds[0]?.value);
-      if (
-        skuIds.length !== 1 ||
-        productIds.length !== 1 ||
-        !Number.isSafeInteger(skuId) ||
-        skuId < 1 ||
-        !Number.isSafeInteger(productId) ||
-        productId < 1
-      )
-        throw new MarketplaceValidationError(
-          "Auto-relisting requires an exact TCGplayer SKU and product link.",
-        );
+      const { productId, skuId } = exactInventoryIds(item.catalogIdentities);
       const product = await options.client.getCatalogProduct({ productId });
       const sku = product.skus.find((s) => s.productConditionId === skuId);
       if (sku === undefined || !product.sellerListable)
@@ -91,29 +69,13 @@ export function tcgplayerReplenishmentGateway(options: {
       const sellerKey = options.sellerKey();
       const [primary, secondary] = await Promise.all(
         [0, 1].map((channelId) =>
-          options.client.searchMarketplaceProducts({
-            productIds: [productId],
-            sellerKey,
-            channelId,
-            limit: 24,
-          }),
+          readSellerSku(options.client, sellerKey, productId, skuId, channelId),
         ),
       );
-      const listing = primary?.products
-        .flatMap((p) => p.listings)
-        .find(
-          (l) =>
-            l.sellerKey === sellerKey &&
-            l.productConditionId === skuId &&
-            l.channelId === 0,
-        );
+      const listing = primary?.listing;
       if (
         listing?.customData.customListingId !== undefined ||
-        secondary?.products.some((p) =>
-          p.listings.some(
-            (l) => l.sellerKey === sellerKey && l.productConditionId === skuId,
-          ),
-        )
+        secondary !== undefined
       )
         throw new MarketplaceValidationError(
           "Custom or secondary inventory cannot auto-relist.",
@@ -140,6 +102,10 @@ export function tcgplayerReplenishmentGateway(options: {
             const fixed = (await options.prices.fixedPrices())[
               `${String(skuId)}:0`
             ];
+            if (options.sellerKey() !== sellerKey)
+              throw new MarketplaceValidationError(
+                "The connected seller changed before relisting.",
+              );
             await options.executor.apply(
               {
                 productId,
@@ -156,19 +122,22 @@ export function tcgplayerReplenishmentGateway(options: {
               },
               "add",
             );
-            // Retry only fresh inventory reads; never repeat an accepted mutation.
-            for (let attempt = 0; attempt < 3; attempt++) {
-              if (attempt > 0) await (options.wait ?? delay)(2000);
+            // Give indexing time even when the scoped reads return immediately.
+            // Only retry the read, never the submission.
+            for (const waitMs of [0, 5_000, 15_000]) {
+              if (waitMs > 0) await (options.wait ?? delay)(waitMs);
               try {
-                const listings = await options.readListings();
-                const matches = listings.filter(
-                  (entry) =>
-                    entry.inventoryKey === `sku/${String(skuId)}/channel/0`,
+                const current = await readSellerSku(
+                  options.client,
+                  sellerKey,
+                  productId,
+                  skuId,
+                  0,
                 );
                 if (
                   options.sellerKey() === sellerKey &&
-                  matches.length === 1 &&
-                  matches[0]?.quantity === quantity + addQuantity
+                  current?.listing.customData.customListingId === undefined &&
+                  current?.listing.quantity === quantity + addQuantity
                 )
                   return;
               } catch {

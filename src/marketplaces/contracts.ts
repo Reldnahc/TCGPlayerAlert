@@ -278,6 +278,11 @@ export interface InventoryPage {
 }
 
 export interface InventoryReader {
+  /** Fresh observations of one variant across this connection's channels. */
+  readItemListings?(
+    identities: readonly CatalogIdentity[],
+    signal?: AbortSignal,
+  ): Promise<readonly InventoryItem[]>;
   readInventoryPage(
     query: InventoryPageQuery,
     signal?: AbortSignal,

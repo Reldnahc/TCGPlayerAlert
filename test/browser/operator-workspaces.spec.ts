@@ -15,6 +15,26 @@ const workspaces = [
   { route: "jobs", label: "Jobs" },
 ] as const;
 
+test("keeps inventory local until the operator requests listings", async ({
+  page,
+}) => {
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/inventory") reads.push(url.search);
+  });
+  await page.goto("/#inventory");
+  await expect(
+    page.getByRole("button", { name: "Load all listings" }),
+  ).toBeEnabled();
+  expect(reads).toEqual(["?localOnly=true"]);
+  await page.getByRole("tab", { name: /Marketplace listings/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Refresh listings" }),
+  ).toBeEnabled();
+  expect(reads).toEqual(["?localOnly=true", ""]);
+});
+
 test("loads every operator workspace through the application shell", async ({
   page,
 }) => {

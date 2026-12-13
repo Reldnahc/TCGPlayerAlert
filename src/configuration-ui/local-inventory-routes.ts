@@ -1,4 +1,7 @@
-import type { LocalInventoryItem } from "../local-inventory-contracts.js";
+import {
+  parseLocalInventoryId,
+  type LocalInventoryItem,
+} from "../local-inventory-contracts.js";
 import {
   previewAuditRepair,
   queueAuditRepair,
@@ -313,7 +316,33 @@ async function readInventoryWorkspace(
   if (context.localInventory === undefined) return unavailable(context);
   const local = await context.localInventory.snapshot();
   const runtime = context.marketplaces;
-  if (runtime === undefined) {
+  const requestedItem = context.url.searchParams.get("localInventoryId");
+  if (requestedItem !== null) {
+    const id = parseLocalInventoryId(requestedItem);
+    const item = local.items.find(
+      (candidate) => candidate.localInventoryId === id,
+    );
+    if (item === undefined)
+      throw new HttpRouteError(404, "Local item not found.");
+    const inventory = await runtime?.inventory.listItem(item);
+    const workspace = projectLocalInventoryWorkspace(
+      local.items,
+      inventory,
+      new Date().toISOString(),
+    );
+    sendJson(context.response, 200, {
+      ...workspace,
+      items: [item],
+      listings: workspace.listings.filter(
+        (listing) => listing.localInventoryId === id,
+      ),
+    });
+    return true;
+  }
+  if (
+    runtime === undefined ||
+    context.url.searchParams.get("localOnly") === "true"
+  ) {
     sendJson(
       context.response,
       200,
@@ -334,19 +363,7 @@ async function readInventoryWorkspace(
     });
     return true;
   }
-  const result = await readMarketplaceInventory(context);
-  const marketplace =
-    connectionId === undefined || result === undefined
-      ? result
-      : {
-          ...result,
-          connections: result.connections.filter(
-            (connection) => connection.descriptor.connectionId === connectionId,
-          ),
-          issues: result.issues.filter(
-            (issue) => issue.connectionId === connectionId,
-          ),
-        };
+  const marketplace = await readMarketplaceInventory(context, connectionId);
   sendJson(
     context.response,
     200,
@@ -410,16 +427,25 @@ async function importMarketplaceInventory(
     createdCount: createdItems.length,
     createdItems,
     preview,
+    workspace: projectLocalInventoryWorkspace(
+      (await context.localInventory.snapshot()).items,
+      marketplace,
+      preview.completedAt,
+    ),
   });
   return true;
 }
 
 async function readMarketplaceInventory(
   context: ConfigurationRouteContext,
+  connectionId?: string,
 ): Promise<InventoryListResult | undefined> {
   if (context.marketplaces === undefined) return undefined;
   try {
-    return await context.marketplaces.inventory.listAll();
+    return await context.marketplaces.inventory.listAll(
+      undefined,
+      connectionId,
+    );
   } catch (error) {
     if (!(error instanceof AggregateInventoryError)) throw error;
     return {

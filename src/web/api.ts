@@ -240,20 +240,23 @@ function pricingProgress(value: unknown): PricingProgress {
 
 async function streamingRepricingPreview(
   rules: PricingRules,
-  forceRefresh: boolean,
+  refresh: boolean | "cache-only",
   onProgress: (progress: PricingProgress) => void,
 ): Promise<PricingPreview> {
-  const response = await fetch(
-    `/api/repricing/preview${forceRefresh ? "?forceRefresh=true" : ""}`,
-    {
-      method: "POST",
-      headers: {
-        Accept: "application/x-ndjson, application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(rules),
+  const query =
+    refresh === "cache-only"
+      ? "?cachedInventoryOnly=true"
+      : refresh
+        ? "?forceRefresh=true"
+        : "";
+  const response = await fetch(`/api/repricing/preview${query}`, {
+    method: "POST",
+    headers: {
+      Accept: "application/x-ndjson, application/json",
+      "Content-Type": "application/json",
     },
-  );
+    body: JSON.stringify(rules),
+  });
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.includes("application/x-ndjson")) {
     const body = await responseBody(response);
@@ -433,6 +436,13 @@ export const uiApi = {
       `/api/marketplace-connections/${encodeURIComponent(connectionId)}/credentials`,
       marketplaceCredentialStatusDecoder,
       { method: "DELETE" },
+    ),
+  localStock: () =>
+    requestJson("/api/inventory?localOnly=true", inventoryListDecoder),
+  itemListings: (id: string) =>
+    requestJson(
+      `/api/inventory?localInventoryId=${encodeURIComponent(id)}`,
+      inventoryListDecoder,
     ),
   inventory: (connectionId?: string): Promise<InventoryList> => {
     const query = new URLSearchParams();
@@ -876,12 +886,7 @@ export const uiApi = {
       method: "POST",
       body: JSON.stringify(listing),
     }),
-  repricingPreview: (
-    rules: PricingRules,
-    forceRefresh: boolean,
-    onProgress: (progress: PricingProgress) => void,
-  ): Promise<PricingPreview> =>
-    streamingRepricingPreview(rules, forceRefresh, onProgress),
+  repricingPreview: streamingRepricingPreview,
   setFixedPrice: (
     previewId: string,
     rowId: string,

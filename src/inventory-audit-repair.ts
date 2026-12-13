@@ -27,7 +27,7 @@ export interface InventoryAuditRepairPreview {
 }
 interface Dependencies {
   readonly local: LocalInventoryService;
-  readonly inventory: Pick<MarketplaceInventoryService, "listAll">;
+  readonly inventory: Pick<MarketplaceInventoryService, "listItem">;
   readonly additions: Pick<InventoryAdditionService, "prepareStockRepair">;
   readonly queue: InventoryAdditionQueueStore;
   readonly fixedPrices: () => Promise<Readonly<Record<string, number>>>;
@@ -110,7 +110,7 @@ async function prepare(
   );
   if (item === undefined)
     return fail("The local inventory item is unavailable.");
-  const inventory = await deps.inventory.listAll();
+  const inventory = await deps.inventory.listItem(item);
   if (inventory.issues.length > 0)
     return fail(
       "A marketplace could not be read. Refresh its connection before repairing quantities.",

@@ -22,6 +22,8 @@ import { errorMessage, money, normalizedTokens } from "../utils.js";
 export function LocalInventoryPage() {
   const [view, setView] = useState<"local" | "marketplace">("local");
   const [data, setData] = useState<InventoryList | null>(null);
+  const [allLoaded, setAllLoaded] = useState(false);
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [importPreview, setImportPreview] =
@@ -35,12 +37,18 @@ export function LocalInventoryPage() {
     "all" | "unlisted" | "listed"
   >("all");
 
-  async function load() {
+  async function load(withListings = false) {
     if (loading) return;
     setLoading(true);
     setError("");
     try {
-      setData(await uiApi.inventory());
+      const result = await (withListings
+        ? uiApi.inventory()
+        : uiApi.localStock());
+      setData(result);
+      setAllLoaded(withListings);
+      setChecked(new Set());
+      if (!withListings || result.issues.length > 0) setListingFilter("all");
     } catch (cause) {
       setError(errorMessage(cause, "Inventory could not be loaded."));
     } finally {
@@ -51,6 +59,34 @@ export function LocalInventoryPage() {
   useEffect(() => {
     void load();
   }, []);
+
+  function updateItem(
+    item: LocalInventoryItem,
+    listings?: readonly MarketplaceInventoryObservation[],
+  ) {
+    const id = item.localInventoryId;
+    setData((current) =>
+      current === null
+        ? null
+        : {
+            ...current,
+            items: current.items.map((entry) =>
+              entry.localInventoryId === id ? item : entry,
+            ),
+            listings:
+              listings === undefined
+                ? current.listings
+                : [
+                    ...current.listings.filter(
+                      (listing) => listing.localInventoryId !== id,
+                    ),
+                    ...listings,
+                  ],
+          },
+    );
+    if (listings !== undefined)
+      setChecked((current) => new Set(current).add(id));
+  }
 
   async function reviewImport() {
     if (importBusy) return;
@@ -85,7 +121,10 @@ export function LocalInventoryPage() {
       );
       setImportPreview(null);
       setImportOpen(false);
-      await load();
+      setData(result.workspace);
+      setAllLoaded(true);
+      setChecked(new Set());
+      setListingFilter("all");
     } catch (cause) {
       setImportMessage(
         errorMessage(cause, "Marketplace stock could not be imported."),
@@ -139,8 +178,13 @@ export function LocalInventoryPage() {
         title="Inventory"
         description="Manage local stock and optional listing replenishment"
         actions={
-          <Button busy={loading} onClick={() => void load()}>
-            Refresh
+          <Button
+            busy={loading}
+            onClick={() => void load(view === "marketplace")}
+          >
+            {view === "marketplace"
+              ? "Refresh listings"
+              : "Refresh local stock"}
           </Button>
         }
       />
@@ -172,9 +216,14 @@ export function LocalInventoryPage() {
               role="tab"
               aria-selected={view === "marketplace"}
               aria-controls="marketplace-listings-panel"
-              onClick={() => setView("marketplace")}
+              disabled={loading}
+              onClick={() => {
+                setView("marketplace");
+                if (!allLoaded) void load(true);
+              }}
             >
-              Marketplace listings <span>{data?.listings.length ?? 0}</span>
+              Marketplace listings{" "}
+              {allLoaded ? <span>{data?.listings.length ?? 0}</span> : null}
             </button>
           </div>
         </div>
@@ -190,9 +239,15 @@ export function LocalInventoryPage() {
             Audit listing quantities
           </Button>
           {view === "local" ? (
+            <Button busy={loading} onClick={() => void load(true)}>
+              {allLoaded ? "Refresh all listings" : "Load all listings"}
+            </Button>
+          ) : null}
+          {view === "local" ? (
             <Field label="Listing status">
               <select
                 value={listingFilter}
+                disabled={!allLoaded || data?.issues.length !== 0}
                 onChange={(event) =>
                   setListingFilter(
                     event.currentTarget.value as "all" | "unlisted" | "listed",
@@ -262,7 +317,11 @@ export function LocalInventoryPage() {
                         listings={
                           listingsByLocalId.get(item.localInventoryId) ?? []
                         }
-                        onSaved={load}
+                        checked={
+                          checked.has(item.localInventoryId) ||
+                          (allLoaded && data?.issues.length === 0)
+                        }
+                        onSaved={updateItem}
                       />
                     ))}
                   </tbody>
@@ -283,9 +342,10 @@ export function LocalInventoryPage() {
               These quantities are reported by providers and do not overwrite
               local stock.
             </p>
-            {loading && data === null ? (
+            {loading && !allLoaded ? (
               <Spinner label="Loading marketplace listings" />
-            ) : data !== null && observedListings.length === 0 ? (
+            ) : !allLoaded ? null : data !== null &&
+              observedListings.length === 0 ? (
               <EmptyState
                 title="No marketplace listings observed"
                 detail="Unlisted local stock remains fully usable."
@@ -486,11 +546,16 @@ export function LocalInventoryPage() {
 function LocalInventoryRow({
   item,
   listings,
+  checked,
   onSaved,
 }: {
   readonly item: LocalInventoryItem;
   readonly listings: readonly MarketplaceInventoryObservation[];
-  readonly onSaved: () => Promise<void>;
+  readonly checked: boolean;
+  readonly onSaved: (
+    item: LocalInventoryItem,
+    listings?: readonly MarketplaceInventoryObservation[],
+  ) => void;
 }) {
   const [autoOpen, setAutoOpen] = useState(false);
   const [delistPreview, setDelistPreview] = useState<Awaited<
@@ -504,6 +569,27 @@ function LocalInventoryRow({
   ).size;
 
   useLayoutEffect(() => setQuantity(String(item.onHand)), [item.onHand]);
+
+  async function checkListing() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await uiApi.itemListings(item.localInventoryId);
+      const [updated] = result.items;
+      if (
+        result.issues.length > 0 ||
+        updated?.localInventoryId !== item.localInventoryId
+      )
+        throw new Error(
+          "Could not verify this item's listings on every marketplace.",
+        );
+      onSaved(updated, result.listings);
+    } catch (cause) {
+      setMessage(errorMessage(cause, "Listings could not be checked."));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function reviewDelist() {
     setBusy(true);
@@ -519,15 +605,21 @@ function LocalInventoryRow({
     }
   }
 
+  async function openAutoRelist() {
+    if (!checked) await checkListing();
+    setAutoOpen(true);
+  }
+
   async function confirmDelist() {
     if (delistPreview === null || busy) return;
     setBusy(true);
     try {
-      await uiApi.confirmInventoryDelisting(
+      const result = await uiApi.confirmInventoryDelisting(
         item.localInventoryId,
         delistPreview.id,
       );
       setQuantity("0");
+      onSaved(result.item, []);
       setMessage("Card delisted and local stock emptied.");
     } catch (cause) {
       setMessage(
@@ -539,7 +631,6 @@ function LocalInventoryRow({
     } finally {
       setDelistPreview(null);
       setBusy(false);
-      await onSaved();
     }
   }
 
@@ -553,9 +644,12 @@ function LocalInventoryRow({
     setBusy(true);
     setMessage("");
     try {
-      await uiApi.setLocalInventoryQuantity(item.localInventoryId, parsed);
+      const result = await uiApi.setLocalInventoryQuantity(
+        item.localInventoryId,
+        parsed,
+      );
       setMessage("Local stock saved.");
-      await onSaved();
+      onSaved(result.item);
     } catch (cause) {
       setMessage(errorMessage(cause, "Local stock could not be updated."));
     } finally {
@@ -582,14 +676,24 @@ function LocalInventoryRow({
         />
       </td>
       <td>
-        {listings.length === 0
-          ? "Not listed"
-          : listings
-              .map(
-                (listing) =>
-                  `${listing.descriptor.connectionLabel}: ${String(listing.item.quantity)}`,
-              )
-              .join(" · ")}
+        {!checked && listings.length === 0 ? (
+          <Button
+            disabled={busy}
+            tone="quiet"
+            onClick={() => void checkListing()}
+          >
+            Check listing
+          </Button>
+        ) : listings.length === 0 ? (
+          "Not listed"
+        ) : (
+          listings
+            .map(
+              (listing) =>
+                `${listing.descriptor.connectionLabel}: ${String(listing.item.quantity)}`,
+            )
+            .join(" · ")
+        )}
         {connectionCount > 1 ? (
           <small class="text-warning">
             Cross-listed on {connectionCount} connections; overselling is
@@ -616,7 +720,7 @@ function LocalInventoryRow({
           </Button>
           {message === "" ? null : <small>{message}</small>}
         </form>
-        <Button disabled={busy} onClick={() => setAutoOpen(true)}>
+        <Button disabled={busy} onClick={() => void openAutoRelist()}>
           Auto-relist
         </Button>
         <Button disabled={busy} onClick={() => void reviewDelist()}>
@@ -689,9 +793,9 @@ function LocalInventoryRow({
                           ],
                     ),
                   )}
-                  onClose={() => {
+                  onClose={(listingSubmitted) => {
                     setAutoOpen(false);
-                    void onSaved();
+                    if (listingSubmitted) void checkListing();
                   }}
                 />
               </div>

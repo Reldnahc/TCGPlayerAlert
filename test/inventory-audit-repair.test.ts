@@ -40,7 +40,7 @@ async function fixture() {
     ),
     historyLimit: 25,
   });
-  const listAll = vi.fn((): Promise<InventoryListResult> =>
+  const listItem = vi.fn((): Promise<InventoryListResult> =>
     Promise.resolve({
       completedAt: new Date().toISOString(),
       issues: [],
@@ -103,7 +103,7 @@ async function fixture() {
   const deps = {
     local,
     queue,
-    inventory: { listAll },
+    inventory: { listItem },
     additions: { prepareStockRepair },
     fixedPrices,
   };
@@ -236,7 +236,7 @@ describe("audit listing corrections", () => {
   });
   it("blocks unknown inventory instead of treating it as unlisted", async () => {
     const f = await fixture();
-    f.deps.inventory.listAll.mockResolvedValue({
+    f.deps.inventory.listItem.mockResolvedValue({
       completedAt: new Date().toISOString(),
       connections: [],
       issues: [

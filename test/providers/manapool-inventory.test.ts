@@ -33,6 +33,32 @@ const mutableItem: SellerInventoryItem = {
 };
 
 describe("ManaPool inventory facet", () => {
+  it("uses only the exact SKU for stock checks and distinguishes absence from failures", async () => {
+    const client = fakeClient();
+    const facet = new ManaPoolInventoryFacet(client, "manapool-main");
+    const sku = {
+      namespace: "tcgplayer.sku",
+      value: "123",
+      precision: "exact-variant",
+    } as const;
+    const read = vi.mocked(client.getSellerInventoryByTcgplayerSku);
+    expect(await facet.readItemListings([sku])).toMatchObject([
+      { quantity: mutableItem.quantity },
+    ]);
+    expect(read).toHaveBeenCalledWith(123, undefined);
+    read
+      .mockRejectedValueOnce({ status: 404 })
+      .mockRejectedValueOnce({ status: 503 });
+    await expect(facet.readItemListings([sku])).resolves.toEqual([]);
+    await expect(facet.readItemListings([sku])).rejects.toMatchObject({
+      status: 503,
+    });
+    await expect(
+      facet.readItemListings([{ ...sku, value: "456" }]),
+    ).rejects.toThrow("different SKU");
+    await expect(facet.readItemListings([])).rejects.toThrow("exact");
+    expect(client.listSellerInventory).not.toHaveBeenCalled();
+  });
   it("preserves the native cursor and normalizes an exact mutable identity", async () => {
     const client = fakeClient();
     vi.mocked(client.listSellerInventory).mockResolvedValueOnce({

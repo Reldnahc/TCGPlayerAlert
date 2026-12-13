@@ -99,18 +99,36 @@ export class ManaPoolInventoryFacet
       : "review-required";
   }
 
+  async readItemListings(
+    identities: readonly CatalogIdentity[],
+    signal?: AbortSignal,
+  ): Promise<readonly InventoryItem[]> {
+    const skus = identities.filter(
+      (identity) => identity.namespace === "tcgplayer.sku",
+    );
+    if (skus.length !== 1 || skus[0] === undefined)
+      throw new MarketplaceValidationError(
+        "ManaPool requires one exact TCGplayer SKU to check stock.",
+      );
+    const listing = await this.readExactInventory(skus[0], signal);
+    return listing === undefined ? [] : [listing];
+  }
+
   async readExactInventory(
     identity: CatalogIdentity,
     signal?: AbortSignal,
   ): Promise<InventoryItem | undefined> {
     const tcgplayerSku = exactTcgplayerSku(identity);
     try {
-      return normalizeManaPoolInventoryItem(
-        await this.client.getSellerInventoryByTcgplayerSku(
-          tcgplayerSku,
-          signal === undefined ? undefined : { signal },
-        ),
+      const record = await this.client.getSellerInventoryByTcgplayerSku(
+        tcgplayerSku,
+        signal === undefined ? undefined : { signal },
       );
+      if (record.product.tcgplayerSku !== tcgplayerSku)
+        throw new MarketplaceValidationError(
+          "ManaPool returned a different SKU.",
+        );
+      return normalizeManaPoolInventoryItem(record);
     } catch (error) {
       if (
         typeof error === "object" &&

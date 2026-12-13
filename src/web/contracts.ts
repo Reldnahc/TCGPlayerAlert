@@ -123,6 +123,7 @@ export interface LocalInventoryItemResponse {
   readonly item: LocalInventoryItem;
 }
 export interface LocalInventoryImportResult {
+  readonly workspace: InventoryList;
   readonly createdCount: number;
   readonly createdItems: readonly LocalInventoryItem[];
   readonly preview: LocalInventoryImportPreview;

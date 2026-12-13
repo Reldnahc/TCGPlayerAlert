@@ -1,4 +1,3 @@
-import { catalogIdentityMatchTier } from "./marketplaces/catalog-identity.js";
 import { ReplenishmentService } from "./replenishment.js";
 import { tcgplayerReplenishmentGateway } from "./providers/tcgplayer/replenishment.js";
 import { randomUUID } from "node:crypto";
@@ -843,12 +842,6 @@ export function createReplenishmentService(
         api.client,
       ),
       prices,
-      readListings: async () =>
-        (
-          await marketplaces.inventory.listConnection(
-            primaryTcgplayerConnection(config.providers).connectionId,
-          )
-        ).items,
       withIdleSku: (skuId, work) => queue.withIdleSku(skuId, work),
       pricingProfiles: async () =>
         (await configuration()).repricingProfiles.map(({ id, name }) => ({
@@ -883,23 +876,17 @@ export function createReplenishmentService(
         return preview.proposedPrice;
       },
       reservedElsewhere: async (item) => {
-        let quantity = 0;
-        for (const connection of marketplaces.registry.list()) {
-          if (
-            connection.descriptor.connectionId ===
-              primaryTcgplayerConnection(config.providers).connectionId ||
-            connection.facets.inventoryReader === undefined
-          )
-            continue;
-          const inventory = await marketplaces.inventory.listConnection(
-            connection.descriptor.connectionId,
-          );
-          for (const listing of inventory.items) {
-            if (catalogIdentityMatchTier(item, listing) !== undefined)
-              quantity += listing.quantity;
-          }
-        }
-        return quantity;
+        const result = await marketplaces.inventory.listItem(
+          item,
+          primaryTcgplayerConnection(config.providers).connectionId,
+        );
+        if (result.issues.length > 0)
+          throw new ConfigurationError([
+            "Could not verify reserved stock on another marketplace.",
+          ]);
+        return result.connections
+          .flatMap((connection) => connection.items)
+          .reduce((sum, listing) => sum + listing.quantity, 0);
       },
     }),
   );

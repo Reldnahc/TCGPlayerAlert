@@ -283,7 +283,7 @@ export function RepricingInventoryPage() {
       setSelected(new Set());
       const result = await uiApi.repricingPreview(
         preview.rules,
-        false,
+        "cache-only",
         setProgress,
       );
       setPreview(result);

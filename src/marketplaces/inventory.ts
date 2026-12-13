@@ -7,6 +7,7 @@ import {
   type MarketplaceConnectionDescriptor,
   type ProviderIssue,
 } from "./contracts.js";
+import { catalogIdentityMatchTier } from "./catalog-identity.js";
 import type { ConnectionHealthService } from "./health.js";
 import { MarketplaceValidationError, parseConnectionId } from "./identity.js";
 import type {
@@ -69,11 +70,44 @@ export class MarketplaceInventoryService {
     this.now = options.now ?? (() => new Date());
   }
 
-  async listAll(signal?: AbortSignal): Promise<InventoryListResult> {
+  listAll(
+    signal?: AbortSignal,
+    connectionId?: string,
+  ): Promise<InventoryListResult> {
+    return this.collect({ signal, connectionId });
+  }
+
+  listItem(
+    item: Pick<InventoryItem, "catalogIdentities" | "attributes">,
+    excludeConnectionId?: string,
+    signal?: AbortSignal,
+  ): Promise<InventoryListResult> {
+    return this.collect({ item, excludeConnectionId, signal });
+  }
+
+  private async collect(scope: {
+    signal: AbortSignal | undefined;
+    connectionId?: string | undefined;
+    excludeConnectionId?: string | undefined;
+    item?: Pick<InventoryItem, "catalogIdentities" | "attributes">;
+  }): Promise<InventoryListResult> {
+    const { signal, item } = scope;
     const eligible = this.options.registry
       .list()
-      .filter((connection) => connection.facets.inventoryReader !== undefined);
+      .filter(
+        ({ descriptor, facets }) =>
+          facets.inventoryReader !== undefined &&
+          (scope.connectionId === undefined ||
+            descriptor.connectionId === scope.connectionId) &&
+          descriptor.connectionId !== scope.excludeConnectionId,
+      );
     if (eligible.length === 0) {
+      if (scope.excludeConnectionId !== undefined)
+        return {
+          connections: [],
+          issues: [],
+          completedAt: this.now().toISOString(),
+        };
       throw new AggregateInventoryError("NO_INVENTORY_CONNECTIONS", []);
     }
     const concurrency = validateConcurrency(await this.options.concurrency());
@@ -83,7 +117,10 @@ export class MarketplaceInventoryService {
       async (connection) => {
         try {
           return {
-            inventory: await this.readConnection(connection, signal),
+            inventory:
+              item === undefined
+                ? await this.readConnection(connection, signal)
+                : await this.readItem(connection, item, signal),
           } as const;
         } catch (error) {
           signal?.throwIfAborted();
@@ -99,7 +136,7 @@ export class MarketplaceInventoryService {
     const issues = results.flatMap((result) =>
       "issue" in result ? [result.issue] : [],
     );
-    if (connections.length === 0) {
+    if (connections.length === 0 && item === undefined) {
       throw new AggregateInventoryError(
         "ALL_INVENTORY_CONNECTIONS_FAILED",
         issues,
@@ -114,6 +151,31 @@ export class MarketplaceInventoryService {
       issues,
       completedAt: this.now().toISOString(),
     };
+  }
+
+  private async readItem(
+    connection: MarketplaceConnection,
+    item: Pick<InventoryItem, "catalogIdentities" | "attributes">,
+    signal?: AbortSignal,
+  ): Promise<ConnectionInventory> {
+    const { descriptor } = connection;
+    await this.assertReadable(descriptor.connectionId, signal);
+    const reader = this.options.registry.facet(
+      descriptor.connectionId,
+      "inventoryReader",
+    );
+    if (reader.readItemListings === undefined)
+      throw new InventoryContractError("ITEM_LOOKUP_UNSUPPORTED");
+    const { items } = parseInventoryPage({
+      items: await reader.readItemListings(item.catalogIdentities, signal),
+    });
+    if (
+      items.some(
+        (listing) => catalogIdentityMatchTier(item, listing) === undefined,
+      )
+    )
+      throw new InventoryContractError("INVENTORY_IDENTITY_MISMATCH");
+    return { descriptor, items };
   }
 
   async listConnection(

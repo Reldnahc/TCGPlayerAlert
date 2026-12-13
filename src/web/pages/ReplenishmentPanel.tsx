@@ -17,7 +17,7 @@ export function ReplenishmentPanel({
   readonly item?: LocalInventoryItem;
   readonly initialPrice?: number;
   readonly listingPrices?: Readonly<Record<string, number>>;
-  readonly onClose?: () => void;
+  readonly onClose?: (listingSubmitted: boolean) => void;
 }) {
   const [data, setData] = useState<ReplenishmentSnapshot | null>(null);
   const [target, setTarget] = useState("1");
@@ -30,6 +30,7 @@ export function ReplenishmentPanel({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [listingSubmitted, setListingSubmitted] = useState(false);
   const rule = data?.rules.find(
     (r) => r.localInventoryId === item?.localInventoryId,
   );
@@ -88,6 +89,7 @@ export function ReplenishmentPanel({
       });
       setData({ ...result, pricingProfiles: data?.pricingProfiles ?? [] });
       setPreview(result.preview ?? null);
+      if (action === "start") setListingSubmitted(true);
       if (action !== "preview") {
         setReconciled(false);
         const saved = result.rules.find(
@@ -348,7 +350,7 @@ export function ReplenishmentPanel({
         </>
       )}
       {onClose === undefined ? null : (
-        <Button disabled={busy} onClick={onClose}>
+        <Button disabled={busy} onClick={() => onClose(listingSubmitted)}>
           Close
         </Button>
       )}

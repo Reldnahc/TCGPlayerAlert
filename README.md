@@ -71,6 +71,15 @@ Fixed-price holds and rows without a verified target remain unselectable.
   for TCGplayer, ManaPool, or local-only entry. TCGplayer additions use its
   priced durable queue; ManaPool additions show one final quantity-and-price
   confirmation. Ordinary local quantity edits never publish automatically.
+- **Inventory > Local stock** opens and saves quantities from the local ledger.
+  **Check listing** fetches the selected card's prices and quantities. Choose
+  **Load all listings** for table-wide prices and listing filters, or open
+  **Marketplace listings** for the complete list. An unchecked row has unknown
+  listing status. Opening Auto-relist checks only that card.
+- Single-card checks, audit corrections and removals require a unique product
+  and exact SKU for TCGplayer and an exact TCGplayer SKU for ManaPool. Missing
+  links or unavailable lookups stop the action. Key-based TCGplayer changes
+  require a fresh listing observation after restarting the service.
 - Each TCGplayer addition preview rereads your live quantity, so consecutive
   **+1** additions after earlier jobs apply do not reuse an old stock count.
   The worker still stops for review if stock changes between preview and execution.
@@ -82,7 +91,7 @@ Fixed-price holds and rows without a verified target remain unselectable.
   Running inventory jobs or active listing schedules must finish or be stopped
   first. Partial or uncertain removal keeps local stock and requires a fresh
   review; requests are never retried automatically.
-- **Inventory > Audit listing quantities** reads fresh inventory and shows local
+- **Inventory > Audit listing quantities** reads only the selected marketplace and shows local
   quantity, listed quantity, and the difference for the selected marketplace.
   It includes partially listed and unmatched local items, labels enabled
   auto-relist reserves, and supports search and refresh. Failed marketplace reads
@@ -131,9 +140,10 @@ public limit without adding or deducting local stock. Reviews expire after five
 minutes and must be repeated if stock or pricing changes. Existing pending
 shipment tickets block manual top-ups. **Enable for future sales** saves the rule
 without changing the live listing. Reduce excessive live quantity before enabling.
-After submitting, the app checks fresh inventory up to three times before reporting
-success. Missing, mismatched, or unreadable quantities pause auto-relisting for
-review; only verification reads are retried, never the listing submission.
+After submitting, the app verifies the exact SKU on the seller's primary channel
+immediately, then waits five seconds and a further fifteen seconds if needed.
+Missing, mismatched, or unreadable quantities pause auto-relisting for review.
+The app retries only the verification reads and sends the listing request once.
 
 Only new sales recorded after enabling qualify. After the marketplace confirms
 all tracked orders shipped or delivered, the inventory worker replaces sold

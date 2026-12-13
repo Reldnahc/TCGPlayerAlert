@@ -8,6 +8,11 @@ import {
   type TcgplayerInventoryClient,
 } from "../../src/providers/tcgplayer/inventory.js";
 
+const identities = [
+  { namespace: "tcgplayer.product", value: "1", precision: "product" },
+  { namespace: "tcgplayer.sku", value: "101", precision: "exact-variant" },
+] as const;
+
 describe("TCGplayer inventory facet", () => {
   it("isolates opaque page snapshots across overlapping reads", async () => {
     const client = fakeClient();
@@ -92,15 +97,30 @@ describe("TCGplayer inventory facet", () => {
 
   it("re-reads state and submits only the safe quantity increase", async () => {
     const client = fakeClient();
-    vi.mocked(client.listSellerInventory)
-      .mockResolvedValueOnce([product(1, [listing(101, 2)])])
-      .mockResolvedValueOnce([]);
-    const outcome = await new TcgplayerInventoryFacet(
+    vi.mocked(client.searchMarketplaceProducts)
+      .mockResolvedValueOnce({
+        totalProducts: 1,
+        products: [product(1, [listing(101, 1), listing(102, 2)])],
+      })
+      .mockResolvedValueOnce({
+        totalProducts: 1,
+        products: [product(1, [{ ...listing(101, 3), channelId: 1 }])],
+      })
+      .mockResolvedValueOnce({
+        totalProducts: 1,
+        products: [product(1, [listing(101, 2)])],
+      });
+    const facet = new TcgplayerInventoryFacet(
       client,
       () => "seller-key",
       "tcgplayer-main",
       10,
-    ).updateInventory({
+    );
+    expect(await facet.readItemListings(identities)).toMatchObject([
+      { inventoryKey: "sku/101/channel/0", quantity: 1 },
+      { inventoryKey: "sku/101/channel/1", quantity: 3 },
+    ]);
+    const outcome = await facet.updateInventory({
       inventoryKey: "sku/101/channel/0",
       quantity: 5,
       price: { currency: "USD", minorUnits: 225 },
@@ -108,6 +128,19 @@ describe("TCGplayer inventory facet", () => {
     });
 
     expect(outcome).toBe("applied");
+    expect(client.listSellerInventory).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(client.searchMarketplaceProducts)
+        .mock.calls.map(([request]) => request),
+    ).toEqual(
+      [0, 1, 0].map((channelId) => ({
+        productIds: [1],
+        sellerKey: "seller-key",
+        channelId,
+        limit: 24,
+      })),
+    );
     expect(client.addSellerInventory).toHaveBeenCalledWith(
       {
         additions: [
@@ -129,18 +162,54 @@ describe("TCGplayer inventory facet", () => {
     vi.mocked(client.listSellerInventory)
       .mockResolvedValueOnce([product(1, [listing(101, 5)])])
       .mockResolvedValueOnce([]);
+    const facet = new TcgplayerInventoryFacet(
+      client,
+      () => "seller-key",
+      "tcgplayer-main",
+      10,
+    );
+    await facet.readInventoryPage({ pageSize: 10 });
+    vi.mocked(client.searchMarketplaceProducts).mockResolvedValueOnce({
+      totalProducts: 1,
+      products: [product(1, [listing(101, 5)])],
+    });
     await expect(
-      new TcgplayerInventoryFacet(
-        client,
-        () => "seller-key",
-        "tcgplayer-main",
-        10,
-      ).updateInventory({
+      facet.updateInventory({
         inventoryKey: "sku/101/channel/0",
         quantity: 3,
         idempotencyKey: "mutation-2",
       }),
     ).rejects.toThrow("not partially decreased");
+    expect(client.listSellerInventory).toHaveBeenCalledTimes(2);
+    expect(client.removeSellerInventory).not.toHaveBeenCalled();
+  });
+
+  it("fails closed with no store scan when an item cannot be resolved", async () => {
+    const client = fakeClient();
+    const facet = new TcgplayerInventoryFacet(
+      client,
+      () => "seller-key",
+      "tcgplayer-main",
+      10,
+    );
+    await expect(
+      facet.updateInventory({
+        inventoryKey: "sku/101/channel/0",
+        quantity: 0,
+        idempotencyKey: "delist",
+      }),
+    ).rejects.toThrow("Refresh");
+    await expect(facet.readItemListings([identities[1]])).rejects.toThrow(
+      "product",
+    );
+    vi.mocked(client.searchMarketplaceProducts).mockResolvedValueOnce({
+      totalProducts: 1,
+      products: [product(1, [listing(101, 1), listing(101, 2)])],
+    });
+    await expect(facet.readItemListings(identities)).rejects.toThrow(
+      "resolved",
+    );
+    expect(client.listSellerInventory).not.toHaveBeenCalled();
     expect(client.removeSellerInventory).not.toHaveBeenCalled();
   });
 });
@@ -148,6 +217,9 @@ describe("TCGplayer inventory facet", () => {
 function fakeClient(): TcgplayerInventoryClient {
   return {
     listSellerInventory: vi.fn(() => Promise.resolve([])),
+    searchMarketplaceProducts: vi.fn(() =>
+      Promise.resolve({ totalProducts: 0, products: [] }),
+    ),
     updateSellerPrices: vi.fn(() =>
       Promise.resolve({ submittedProductConditionIds: [101] }),
     ),
@@ -183,7 +255,7 @@ function listing(
 ): MarketplaceListing {
   return {
     listingId: productConditionId + 1_000,
-    productId: productConditionId,
+    productId: 1,
     productConditionId,
     conditionId: 1,
     condition: "Near Mint",

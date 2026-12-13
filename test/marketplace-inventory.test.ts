@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { InventoryItem } from "../src/marketplaces/contracts.js";
 import { ConnectionHealthService } from "../src/marketplaces/health.js";
 import {
@@ -16,6 +16,47 @@ import { syntheticFactory } from "./synthetic-marketplace.js";
 const now = new Date("2026-08-31T12:34:56.789Z");
 
 describe("generic marketplace inventory", () => {
+  it("checks only the other stores for reservations and never falls back to a full scan", async () => {
+    const stock = {
+      ...item("test", "Card"),
+      catalogIdentities: [
+        {
+          namespace: "shared.sku",
+          value: "123",
+          precision: "exact-variant" as const,
+        },
+      ],
+    };
+    const read = vi.fn(() => Promise.resolve([stock]));
+    const primary = syntheticFactory("first", "First", { inventoryPages: {} });
+    const secondary = syntheticFactory("second", "Second", {
+      inventoryPages: {},
+      readItemListings: read,
+    });
+    const service = inventoryService([primary.factory, secondary.factory]);
+    const reserve = await service.listItem(stock, "first-main");
+    expect(reserve.issues).toEqual([]);
+    expect(reserve.connections).toMatchObject([{ items: [stock] }]);
+    expect(read).toHaveBeenCalledWith(stock.catalogIdentities, undefined);
+    expect(primary.observation.healthChecks).toBe(0);
+    read.mockResolvedValueOnce([
+      {
+        ...stock,
+        catalogIdentities: [
+          { namespace: "shared.sku", value: "456", precision: "exact-variant" },
+        ],
+      },
+    ]);
+    expect(
+      (await service.listItem(stock)).issues.map((issue) => issue.code),
+    ).toEqual(["ITEM_LOOKUP_UNSUPPORTED", "INVENTORY_IDENTITY_MISMATCH"]);
+    expect(primary.observation.inventoryQueries).toHaveLength(0);
+    expect(secondary.observation.inventoryQueries).toHaveLength(0);
+    expect(
+      (await inventoryService([primary.factory]).listItem(stock, "first-main"))
+        .connections,
+    ).toEqual([]);
+  });
   it("walks every page and keeps equal provider keys separate by connection", async () => {
     const first = syntheticFactory("first", "First", {
       inventoryPages: {

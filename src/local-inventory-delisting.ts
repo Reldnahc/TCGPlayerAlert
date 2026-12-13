@@ -24,7 +24,7 @@ export interface InventoryDelistPreview {
 }
 interface Dependencies {
   readonly local: LocalInventoryService;
-  readonly inventory?: Pick<MarketplaceInventoryService, "listAll" | "update">;
+  readonly inventory?: Pick<MarketplaceInventoryService, "listItem" | "update">;
   readonly queue?: InventoryAdditionQueueStore;
   readonly validateJobs?: (item: LocalInventoryItem) => Promise<void>;
 }
@@ -51,7 +51,7 @@ export async function previewInventoryDelisting(
   );
   if (item === undefined) return fail("The local item no longer exists.");
   await deps.validateJobs?.(item);
-  const listings = await readListings(deps, state.items, localId);
+  const listings = await readListings(deps, state.items, item);
   const preview = {
     id: randomUUID(),
     localInventoryId: localId,
@@ -96,7 +96,7 @@ export async function confirmInventoryDelisting(
     );
     if (item === undefined) return fail("The local item no longer exists.");
     await deps.validateJobs?.(item);
-    const listings = await readListings(deps, state.items, localId);
+    const listings = await readListings(deps, state.items, item);
     if (fingerprint(item, listings) !== stored.fingerprint)
       return fail(
         "Stock or listings changed after review. Review the card again.",
@@ -142,7 +142,7 @@ export async function confirmInventoryDelisting(
           )
             return fail("The delisting result is uncertain.");
         }
-        if ((await readListings(deps, state.items, localId)).length > 0)
+        if ((await readListings(deps, state.items, item)).length > 0)
           return fail("The marketplace still reports listed stock.");
       } catch {
         await save({
@@ -203,10 +203,10 @@ export async function confirmInventoryDelisting(
 async function readListings(
   deps: Dependencies,
   items: readonly LocalInventoryItem[],
-  id: string,
+  item: LocalInventoryItem,
 ): Promise<readonly MarketplaceInventoryObservation[]> {
   const inventory: InventoryListResult | undefined =
-    await deps.inventory?.listAll();
+    await deps.inventory?.listItem(item);
   if ((inventory?.issues.length ?? 0) > 0)
     return fail(
       "A marketplace could not be read. Restore its connection before delisting this card.",
@@ -216,7 +216,9 @@ async function readListings(
     inventory,
     new Date().toISOString(),
   ).listings.filter(
-    (listing) => listing.localInventoryId === id && listing.item.quantity > 0,
+    (listing) =>
+      listing.localInventoryId === item.localInventoryId &&
+      listing.item.quantity > 0,
   );
   if (
     listings.some((listing) => listing.item.quantityMutation === "unavailable")

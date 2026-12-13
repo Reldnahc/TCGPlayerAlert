@@ -265,7 +265,9 @@ describe("smart repricing", () => {
     fixed = {};
     service.invalidatePreviews({ preserveMarketplaceSnapshot: true });
     expect(() => service.fixedPriceCandidate(preview.id, row?.id)).toThrow();
-    const restored = await service.preview(rules);
+    const restored = await service.preview(rules, {
+      cachedInventoryOnly: true,
+    });
     expect(restored.rows[0]).toMatchObject({
       proposedPrice: 2,
       queueable: true,
@@ -277,6 +279,10 @@ describe("smart repricing", () => {
     expect(cached.rows[0]?.currentPrice).toBe(3);
     expect(listSellerInventory).toHaveBeenCalledTimes(2);
     revision = "applied-job-id";
+    await expect(
+      service.preview(rules, { cachedInventoryOnly: true }),
+    ).rejects.toThrow();
+    expect(listSellerInventory).toHaveBeenCalledTimes(2);
     const live = await service.preview(rules);
     expect(live.rows[0]?.currentPrice).toBe(9);
     expect(listSellerInventory).toHaveBeenCalledTimes(4);

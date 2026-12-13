@@ -48,6 +48,7 @@ export interface RepricingServiceOptions {
 }
 
 export interface RepricingPreviewOptions {
+  readonly cachedInventoryOnly?: boolean;
   readonly forceRefresh?: boolean;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: RepricingProgress) => void;
@@ -89,7 +90,9 @@ export class RepricingService {
     }
     this.removeExpiredPreviews();
     const { snapshot, source } = await this.marketplace.snapshot(
-      options.forceRefresh === true,
+      options.cachedInventoryOnly
+        ? "cache-only"
+        : options.forceRefresh === true,
       options.onProgress,
       options.signal,
     );

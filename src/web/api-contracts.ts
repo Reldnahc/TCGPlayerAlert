@@ -482,6 +482,7 @@ export const localInventoryImportPreviewDecoder: Decoder<LocalInventoryImportPre
   });
 export const localInventoryImportResultDecoder: Decoder<LocalInventoryImportResult> =
   object({
+    workspace: inventoryListDecoder,
     createdCount: nonNegativeInteger,
     createdItems: array(
       coreDecoder(parseLocalInventoryItem, "a local inventory item"),

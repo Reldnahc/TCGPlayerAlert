@@ -79,6 +79,7 @@ describe("provider-neutral inventory", () => {
       "correction",
     );
     expect(await dialog.findByText(/Correction queued/)).toBeTruthy();
+    expect(uiApi.inventory).toHaveBeenCalledExactlyOnceWith("tcgplayer-main");
     expect(addLocal).not.toHaveBeenCalled();
   });
   it("confirms clearing one row and updates its local quantity only on success", async () => {
@@ -139,6 +140,7 @@ describe("provider-neutral inventory", () => {
       item.localInventoryId,
       "review",
     );
+    expect(uiApi.inventory).not.toHaveBeenCalled();
     expect(
       await screen.findByText("Card delisted and local stock emptied."),
     ).toBeTruthy();
@@ -193,7 +195,7 @@ describe("provider-neutral inventory", () => {
     );
     const row = (await dialog.findByText("Lightning Bolt")).closest("tr");
     if (row === null) throw new Error("Missing audit row");
-    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledExactlyOnceWith("tcgplayer-main");
     expect(
       within(row)
         .getAllByRole("cell")
@@ -206,8 +208,11 @@ describe("provider-neutral inventory", () => {
       dialog.getByLabelText("Audit marketplace"),
       "manapool-main",
     );
+    const manaRow = (await dialog.findByText("Lightning Bolt")).closest("tr");
+    if (manaRow === null) throw new Error("Missing ManaPool row");
+    expect(read).toHaveBeenLastCalledWith("manapool-main");
     expect(
-      within(row)
+      within(manaRow)
         .getAllByRole("cell")
         .map((cell) => cell.textContent)
         .slice(1, 4),
@@ -535,6 +540,12 @@ describe("provider-neutral inventory", () => {
       screen.getByLabelText<HTMLInputElement>("Select Synthetic Card").disabled,
     ).toBe(false);
     expect(repricing).toHaveBeenCalledTimes(4);
+    expect(repricing.mock.calls.map(([, mode]) => mode)).toEqual([
+      false,
+      "cache-only",
+      false,
+      "cache-only",
+    ]);
   });
 
   it("derives workspaces from a ManaPool-only connection's facets", async () => {
@@ -609,7 +620,9 @@ describe("provider-neutral inventory", () => {
         name: "Your listing price",
       }),
     ).toBeTruthy();
-    expect(within(localStock).getByText("$1.99")).toBeTruthy();
+    expect(within(localStock).queryByText("$1.99")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Load all listings" }));
+    expect(await within(localStock).findByText("$1.99")).toBeTruthy();
     expect(screen.getByText("Unlisted Card")).toBeTruthy();
     expect(screen.queryByText("Booster Box")).toBeNull();
     await user.selectOptions(
@@ -651,7 +664,7 @@ describe("provider-neutral inventory", () => {
     expect(window.location.hash).toBe("#repricing");
   });
 
-  it("updates only the exact local inventory item and refreshes", async () => {
+  it("opens and edits local stock without marketplace reads and checks just one listing on request", async () => {
     const fetchMock = vi.fn(inventoryFetch);
     vi.stubGlobal("fetch", fetchMock);
     const user = userEvent.setup();
@@ -689,7 +702,30 @@ describe("provider-neutral inventory", () => {
       fetchMock.mock.calls.filter(
         ([input]) => requestPath(input) === "/api/inventory",
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(0);
+    expect((quantity as HTMLInputElement).value).toBe("5");
+    await user.click(
+      within(row).getByRole("button", { name: "Check listing" }),
+    );
+    expect(await within(row).findByText("$1.99")).toBeTruthy();
+    vi.spyOn(uiApi, "replenishment").mockResolvedValue({
+      connectionId: "tcgplayer-main",
+      workerRunning: true,
+      rules: [],
+    });
+    await user.click(within(row).getByRole("button", { name: "Auto-relist" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Auto-relist Lightning Bolt",
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(
+      fetchMock.mock.calls
+        .map(([input]) => requestPath(input))
+        .filter((path) => path.startsWith("/api/inventory")),
+    ).toEqual([
+      "/api/inventory?localOnly=true",
+      "/api/inventory?localInventoryId=00000000-0000-4000-8000-000000000001",
+    ]);
   });
 
   it("keeps a partial provider failure visible without hiding good data", async () => {
@@ -729,8 +765,9 @@ describe("provider-neutral inventory", () => {
       .closest("section");
     if (localStock === null) throw new Error("Missing local stock section.");
     expect(await within(localStock).findByText("Lightning Bolt")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Load all listings" }));
     expect(
-      screen.getByText(/manapool-main inventory is unavailable/u),
+      await screen.findByText(/manapool-main inventory is unavailable/u),
     ).toBeTruthy();
   });
 
@@ -750,6 +787,7 @@ describe("provider-neutral inventory", () => {
               createdCount: 1,
               createdItems: [inventoryPayload().items[1]],
               preview: importPreviewPayload(),
+              workspace: inventoryPayload(),
             }),
           );
         }
@@ -792,6 +830,11 @@ describe("provider-neutral inventory", () => {
       method: "POST",
       body: JSON.stringify({ confirmation: "IMPORT_MARKETPLACE_STOCK" }),
     });
+    expect(
+      fetchMock.mock.calls.filter(
+        ([input]) => requestPath(input) === "/api/inventory",
+      ),
+    ).toHaveLength(1);
   });
 });
 
@@ -846,6 +889,22 @@ function inventoryFetch(
     path === "/api/marketplace-connections?refresh=1"
   ) {
     return Promise.resolve(json(connectionPayload()));
+  }
+  if (path === "/api/inventory?localOnly=true") {
+    return Promise.resolve(json({ ...inventoryPayload(), listings: [] }));
+  }
+  if (
+    path ===
+    "/api/inventory?localInventoryId=00000000-0000-4000-8000-000000000001"
+  ) {
+    const data = inventoryPayload();
+    return Promise.resolve(
+      json({
+        ...data,
+        items: [{ ...data.items[0], onHand: 5 }],
+        listings: [data.listings[0]],
+      }),
+    );
   }
   if (path === "/api/inventory") {
     return Promise.resolve(json(inventoryPayload()));

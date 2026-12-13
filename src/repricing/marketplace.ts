@@ -1,3 +1,4 @@
+import { ConfigurationError } from "../errors.js";
 import type {
   MarketplaceListing,
   MarketplaceProduct,
@@ -303,7 +304,7 @@ export class RepricingMarketplace {
     }
   }
   async snapshot(
-    forceRefresh: boolean,
+    refresh: boolean | "cache-only",
     onProgress?: (progress: RepricingProgress) => void,
     signal?: AbortSignal,
   ): Promise<{
@@ -312,7 +313,7 @@ export class RepricingMarketplace {
   }> {
     const now = this.now().getTime();
     if (
-      !forceRefresh &&
+      refresh !== true &&
       this.marketplaceCache !== undefined &&
       this.marketplaceCache.expiresAt.getTime() > now
     ) {
@@ -328,6 +329,10 @@ export class RepricingMarketplace {
       });
       return { snapshot: this.marketplaceCache, source: "cache" };
     }
+    if (refresh === "cache-only")
+      throw new ConfigurationError([
+        "The inventory snapshot expired or changed. Update the preview to reload inventory.",
+      ]);
     if (this.marketplaceLoad !== undefined) {
       const snapshot = await this.marketplaceLoad;
       const total =

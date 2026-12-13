@@ -10,7 +10,10 @@ import {
   syntheticNormalizedOrder,
 } from "../synthetic-marketplace.js";
 import type { LocalInventoryItem } from "../../src/local-inventory-contracts.js";
-import type { MarketplaceListing } from "tcgplayer-private-api";
+import type {
+  MarketplaceListing,
+  SearchMarketplaceProductsInput,
+} from "tcgplayer-private-api";
 
 const item: LocalInventoryItem = {
   localInventoryId: "00000000-0000-4000-8000-000000000001",
@@ -59,9 +62,14 @@ function setup(
     },
     secrets: environmentSecretAccess({}),
   });
-  const apply = vi.fn(() => Promise.resolve());
-  const getCatalogProduct = vi.fn(() =>
-    Promise.resolve({
+  let submitted = false;
+  const apply = vi.fn(() => {
+    submitted = true;
+    return Promise.resolve();
+  });
+  const getCatalogProduct = vi.fn(() => {
+    submitted = false;
+    return Promise.resolve({
       productId: 123,
       productName: "Synthetic Promo",
       productLineName: "Synthetic Game",
@@ -80,8 +88,8 @@ function setup(
           language: "English",
         },
       ],
-    }),
-  );
+    });
+  });
   const listing: MarketplaceListing = {
     listingId: 1,
     productId: 123,
@@ -100,21 +108,41 @@ function setup(
     customData: {},
   };
   let fixed: Readonly<Record<string, number>> = {};
-  const liveListing = {
-    inventoryKey: "sku/456/channel/0",
-    displayName: "Synthetic Promo",
-    quantity: 1,
-    catalogIdentities: [],
-    attributes: {},
-    quantityMutation: "increase-or-clear" as const,
-    priceMutable: true,
-  };
+  const liveListing = { ...listing, channelId: 0 };
   const readListings = vi.fn(() => Promise.resolve([liveListing]));
+  const searchMarketplaceProducts = vi.fn(
+    async (input: SearchMarketplaceProductsInput) => {
+      const listings =
+        input.channelId === 1
+          ? secondary
+            ? [listing]
+            : []
+          : submitted
+            ? await readListings()
+            : [];
+      return {
+        totalProducts: listings.length ? 1 : 0,
+        products: listings.length
+          ? [
+              {
+                productId: 123,
+                productName: "Synthetic Promo",
+                productLineName: "Synthetic Game",
+                setName: "Synthetic Set",
+                rarityName: "",
+                marketPrice: 2,
+                totalListings: listings.length,
+                listings,
+              },
+            ]
+          : [],
+      };
+    },
+  );
   const wait = vi.fn(() => Promise.resolve());
   const profilePrice = vi.fn(() => Promise.resolve(1.75));
   const gateway = tcgplayerReplenishmentGateway({
     profilePrice,
-    readListings,
     wait,
     connectionId: "tcgplayer-main",
     registry,
@@ -124,29 +152,12 @@ function setup(
     reservedElsewhere: () => Promise.resolve(2),
     client: {
       getCatalogProduct,
-      searchMarketplaceProducts: (input) =>
-        Promise.resolve({
-          totalProducts: secondary && input.channelId === 1 ? 1 : 0,
-          products:
-            secondary && input.channelId === 1
-              ? [
-                  {
-                    productId: 123,
-                    productName: "Synthetic Promo",
-                    productLineName: "Synthetic Game",
-                    setName: "Synthetic Set",
-                    rarityName: "",
-                    marketPrice: 2,
-                    totalListings: 1,
-                    listings: [listing],
-                  },
-                ]
-              : [],
-        }),
+      searchMarketplaceProducts,
     },
   });
   return {
     gateway,
+    searchMarketplaceProducts,
     readListings,
     liveListing,
     wait,
@@ -166,18 +177,46 @@ describe("TCGplayer replenishment adapter", () => {
     await prepared.submit(1);
     expect(f.apply).toHaveBeenCalledTimes(1);
     expect(f.readListings).toHaveBeenCalledTimes(3);
-    expect(f.wait).toHaveBeenCalledTimes(2);
+    expect(f.wait.mock.calls).toEqual([[5_000], [15_000]]);
+    expect(
+      f.searchMarketplaceProducts.mock.calls
+        .slice(2)
+        .map(([request]) => request),
+    ).toEqual(
+      Array(3).fill({
+        productIds: [123],
+        sellerKey: "synthetic-seller",
+        channelId: 0,
+        limit: 24,
+      }),
+    );
   });
-  it.each(["missing", "wrong quantity", "wrong SKU", "read failure"])(
+  it.each([
+    "missing",
+    "wrong quantity",
+    "wrong SKU",
+    "wrong seller",
+    "wrong channel",
+    "duplicate",
+    "read failure",
+  ])(
     "rejects apparent success when live inventory has %s without submitting twice",
     async (failure) => {
       const f = setup();
       if (failure === "missing") f.readListings.mockResolvedValue([]);
+      if (failure === "wrong seller")
+        f.readListings.mockResolvedValue([
+          { ...f.liveListing, sellerKey: "other" },
+        ]);
+      if (failure === "wrong channel")
+        f.readListings.mockResolvedValue([{ ...f.liveListing, channelId: 1 }]);
+      if (failure === "duplicate")
+        f.readListings.mockResolvedValue([f.liveListing, f.liveListing]);
       if (failure === "wrong quantity")
         f.readListings.mockResolvedValue([{ ...f.liveListing, quantity: 2 }]);
       if (failure === "wrong SKU")
         f.readListings.mockResolvedValue([
-          { ...f.liveListing, inventoryKey: "sku/999/channel/0" },
+          { ...f.liveListing, productConditionId: 999 },
         ]);
       if (failure === "read failure")
         f.readListings.mockRejectedValue(new Error("Read failed"));

@@ -89,6 +89,7 @@ function marketplaceRuntime(
     readonly secondHealth?: "connected" | "authentication-required";
     readonly failPullSources?: boolean;
     readonly inventory?: boolean;
+    readonly unlisted?: boolean;
     readonly catalogSearch?: boolean;
     readonly firstObservations?: SyntheticFactoryObservation[];
   } = {},
@@ -113,6 +114,9 @@ function marketplaceRuntime(
       : {}),
     ...(options.inventory === true
       ? {
+          ...(options.unlisted
+            ? { readItemListings: () => Promise.resolve([]) }
+            : {}),
           inventoryPages: {
             first: {
               items: [
@@ -161,6 +165,9 @@ function marketplaceRuntime(
       : {}),
     ...(options.inventory === true
       ? {
+          ...(options.unlisted
+            ? { readItemListings: () => Promise.resolve([]) }
+            : {}),
           inventoryPages: {
             first: {
               items: [
@@ -407,6 +414,46 @@ function catalogService(): InventoryAdditionService {
 }
 
 describe("generic marketplace HTTP routes", () => {
+  it("skips provider reads for local stock and only queries the selected audit connection", async () => {
+    const first: SyntheticFactoryObservation[] = [];
+    const localInventory = memoryLocalInventory();
+    const local = await localInventory.add({
+      displayName: "Synthetic item",
+      quantity: 1,
+      attributes: {},
+      catalogIdentities: [
+        { namespace: "shared.sku", value: "42", precision: "exact-variant" },
+      ],
+    });
+    server = await start(
+      marketplaceRuntime({ inventory: true, firstObservations: first }),
+      { localInventory },
+    );
+    const url = server.url + "/api/inventory";
+    const stock = await fetch(url + "?localOnly=true");
+    await expect(stock.json()).resolves.toMatchObject({
+      items: [local],
+      listings: [],
+      issues: [],
+    });
+    const audit = await fetch(url + "?connectionId=second-main");
+    await expect(audit.json()).resolves.toMatchObject({
+      listings: [{ descriptor: { connectionId: "second-main" } }],
+      issues: [],
+    });
+    const row = await fetch(
+      url + "?localInventoryId=" + local.localInventoryId,
+    );
+    await expect(row.json()).resolves.toMatchObject({
+      items: [local],
+      listings: [],
+      issues: [
+        { code: "ITEM_LOOKUP_UNSUPPORTED" },
+        { code: "ITEM_LOOKUP_UNSUPPORTED" },
+      ],
+    });
+    expect(first[0]?.inventoryQueries).toHaveLength(0);
+  });
   it("serves combined inventory and applies a connection-qualified mutation", async () => {
     server = await start(marketplaceRuntime({ inventory: true }));
 
@@ -534,9 +581,12 @@ describe("generic marketplace HTTP routes", () => {
       ],
       attributes: {},
     });
-    server = await start(marketplaceRuntime({ inventory: true }), {
-      localInventory,
-    });
+    server = await start(
+      marketplaceRuntime({ inventory: true, unlisted: true }),
+      {
+        localInventory,
+      },
+    );
     const base = `${server.url}/api/local-inventory/items/${item.localInventoryId}`;
     const headers = { "content-type": "application/json", origin: server.url };
     const preview = await fetch(`${base}/delist-preview`, {
@@ -604,11 +654,25 @@ describe("generic marketplace HTTP routes", () => {
       expect(imported.status).toBe(200);
       await expect(imported.json()).resolves.toMatchObject({
         createdCount: expectedCreatedCount,
+        workspace: {
+          items: [{ onHand: 2 }],
+          listings: [
+            {
+              descriptor: { connectionId: "first-main" },
+              item: { quantity: 1 },
+            },
+            {
+              descriptor: { connectionId: "second-main" },
+              item: { quantity: 2 },
+            },
+          ],
+        },
       });
     }
     await expect(localInventory.snapshot()).resolves.toMatchObject({
       items: [{ onHand: 2 }],
     });
+    expect(observations[0]?.inventoryQueries).toHaveLength(3);
     expect(observations[0]?.inventoryMutations).toEqual([]);
   });
 

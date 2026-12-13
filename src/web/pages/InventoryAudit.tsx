@@ -31,12 +31,13 @@ export function InventoryAudit({ onClose }: { readonly onClose: () => void }) {
       ?.supportedFacets.includes("inventory-additions") === true;
 
   async function run() {
+    if (connectionId === undefined) return;
     setBusy(true);
     setData(null);
     setError("");
     try {
       const [inventory, rules] = await Promise.all([
-        uiApi.inventory(),
+        uiApi.inventory(connectionId),
         uiApi.replenishment(),
       ]);
       setData(inventory);
@@ -51,7 +52,7 @@ export function InventoryAudit({ onClose }: { readonly onClose: () => void }) {
   }
   useEffect(() => {
     void run();
-  }, []);
+  }, [connectionId]);
 
   const unavailable =
     data?.issues.some((issue) => issue.connectionId === connectionId) === true;
@@ -114,8 +115,11 @@ export function InventoryAudit({ onClose }: { readonly onClose: () => void }) {
           <Field label="Audit marketplace">
             <select
               value={connectionId ?? ""}
-              disabled={repairId !== null}
-              onChange={(event) => setSelected(event.currentTarget.value)}
+              disabled={busy || repairId !== null}
+              onChange={(event) => {
+                setData(null);
+                setSelected(event.currentTarget.value);
+              }}
             >
               {connections.map((connection) => (
                 <option
@@ -147,7 +151,6 @@ export function InventoryAudit({ onClose }: { readonly onClose: () => void }) {
                   new Set(current).add(`${connectionId}/${repairId}`),
                 );
                 setRepairId(null);
-                void run();
               }}
             />
           )}

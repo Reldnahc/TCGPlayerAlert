@@ -31,7 +31,7 @@ async function fixture() {
     attributes: {},
   });
   let quantity = 1;
-  const listAll = vi.fn((): Promise<InventoryListResult> =>
+  const listItem = vi.fn((): Promise<InventoryListResult> =>
     Promise.resolve({
       completedAt: new Date().toISOString(),
       issues: [],
@@ -73,11 +73,11 @@ async function fixture() {
   );
   return {
     local,
-    listAll,
+    listItem,
     update,
     id: item.localInventoryId,
     getState: () => state,
-    deps: { local, inventory: { listAll, update } },
+    deps: { local, inventory: { listItem, update } },
     setQuantity: (value: number) => {
       quantity = value;
     },
@@ -194,7 +194,7 @@ describe("per-card delisting", () => {
   );
   it("blocks unreadable marketplaces and clears an unlisted item", async () => {
     const f = await fixture();
-    f.listAll.mockResolvedValueOnce({
+    f.listItem.mockResolvedValueOnce({
       connections: [],
       completedAt: new Date().toISOString(),
       issues: [

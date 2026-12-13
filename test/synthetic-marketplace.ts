@@ -5,6 +5,7 @@ import type {
   InventoryMutationCommand,
   InventoryPage,
   InventoryPageQuery,
+  InventoryReader,
   MutationResult,
   NativeDocumentResult,
   OrderDetail,
@@ -36,6 +37,7 @@ export interface SyntheticFactoryControls {
     | Error;
   readonly catalogSearch?: boolean;
   readonly inventoryPages?: Readonly<Record<string, InventoryPage>>;
+  readonly readItemListings?: InventoryReader["readItemListings"];
   readonly readInventoryPage?: (
     query: InventoryPageQuery,
   ) => Promise<InventoryPage>;
@@ -227,6 +229,9 @@ export function syntheticFactory(
               ? {}
               : {
                   inventoryReader: {
+                    ...(controls.readItemListings === undefined
+                      ? {}
+                      : { readItemListings: controls.readItemListings }),
                     readInventoryPage(
                       query: InventoryPageQuery,
                     ): Promise<InventoryPage> {

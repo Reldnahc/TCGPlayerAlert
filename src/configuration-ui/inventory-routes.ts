@@ -39,7 +39,11 @@ async function handleRepricingRoute(
       return true;
     }
     const rules = await readJsonBody(request);
-    const forceRefresh = url.searchParams.get("forceRefresh") === "true";
+    const refresh = {
+      forceRefresh: url.searchParams.get("forceRefresh") === "true",
+      cachedInventoryOnly:
+        url.searchParams.get("cachedInventoryOnly") === "true",
+    };
     if (
       request.headers.accept?.toLowerCase().includes("application/x-ndjson") ===
       true
@@ -49,11 +53,11 @@ async function handleRepricingRoute(
         response,
         repricingService,
         rules,
-        forceRefresh,
+        refresh,
       );
     } else {
       const result = await withRequestAbort(request, response, (signal) =>
-        repricingService.preview(rules, { forceRefresh, signal }),
+        repricingService.preview(rules, { ...refresh, signal }),
       );
       if (!response.destroyed) sendJson(response, 200, result);
     }
@@ -394,7 +398,10 @@ async function streamRepricingPreview(
   response: ConfigurationRouteContext["response"],
   repricingService: RepricingService,
   rules: unknown,
-  forceRefresh: boolean,
+  refresh: {
+    readonly forceRefresh: boolean;
+    readonly cachedInventoryOnly: boolean;
+  },
 ): Promise<void> {
   response.statusCode = 200;
   response.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
@@ -406,7 +413,7 @@ async function streamRepricingPreview(
   try {
     const preview = await withRequestAbort(request, response, (signal) =>
       repricingService.preview(rules, {
-        forceRefresh,
+        ...refresh,
         signal,
         onProgress: (progress: RepricingProgress) =>
           write({ type: "progress", progress }),
