@@ -15,10 +15,10 @@ The running service owns one in-memory authoritative ready-order source and one 
 
 1. Scheduled polling and Dashboard `Sync now` invoke the same fulfillment workflow.
 2. The workflow refreshes the shared ready-to-ship source exactly once, reconciles that result against durable workflow state, and dispatches configured actions.
-3. Dashboard `GET` requests return the latest shared snapshot without starting work. Before the first scheduled synchronization, the read returns an explicit unavailable snapshot. An open Dashboard periodically rereads only this loopback snapshot endpoint so completed scheduled work becomes visible without another TCGplayer request.
+3. Dashboard, Orders, and the master pull list share a visible-tab timer that reads `GET /api/orders/ready/snapshot` every five seconds. The route returns the latest in-memory aggregate with its original fetch time and connection issues, or JSON `null` before the first sync and after a credential change. It never queries a provider. The separate `GET /api/orders/ready` aggregate query remains available for clients requesting a marketplace read.
 4. Dashboard `Sync now` uses a same-origin-protected `POST` action. It invokes the fulfillment workflow and coalesces with an active scheduled run. A page visit, background snapshot refresh, link preview, or other read can never dispatch fulfillment actions.
 5. A confirmed shipment mutation removes the order from the shared snapshot immediately; a subsequent synchronization remains authoritative.
-6. The historical Orders workspace remains a separate last-three-months query because it has different scope and display requirements. Its results never populate the Dashboard queue.
+6. The historical Orders workspace remains a separate last-three-months query. Its results never populate the Dashboard queue. Queue changes trigger reconciliation only while Orders is visible. One immediate read and one delayed retry are allowed per change. Accepted shipments stay blocked until a successful read for that connection confirms reconciliation. Adding tracking refreshes only the open order detail.
 7. Shared order summaries remain memory-only. Durable workflow state continues to retain only the minimal identifiers, statuses, rule decisions, and action outcomes required for idempotency and auditability.
 
 ## Consequences

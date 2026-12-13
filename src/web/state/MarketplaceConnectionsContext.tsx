@@ -1,5 +1,12 @@
 import { createContext, type ComponentChildren } from "preact";
-import { useContext, useEffect, useMemo, useState } from "preact/hooks";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
 import { uiApi } from "../api.js";
 import type { MarketplaceConnections } from "../contracts.js";
 import type { MarketplaceFacetId } from "../../marketplaces/registry.js";
@@ -21,15 +28,18 @@ export function MarketplaceConnectionsProvider({
 }) {
   const { settings } = useSettings();
   const [snapshot, setSnapshot] = useState<MarketplaceConnections | null>(null);
+  const startup = useRef<Promise<MarketplaceConnections>>();
 
-  async function refresh(): Promise<void> {
+  const refresh = useCallback(async () => {
     setSnapshot(await uiApi.marketplaceConnections(true));
-  }
+  }, []);
 
   useEffect(() => {
     let active = true;
-    void uiApi
-      .marketplaceConnections()
+    // Load alongside settings. The first revision belongs to this same startup.
+    const request = startup.current ?? uiApi.marketplaceConnections();
+    startup.current = settings === null ? request : undefined;
+    void request
       .then((connections) => {
         if (active) setSnapshot(connections);
       })
@@ -54,7 +64,7 @@ export function MarketplaceConnectionsProvider({
         ) ?? false,
       refresh,
     }),
-    [snapshot],
+    [refresh, snapshot],
   );
 
   return (

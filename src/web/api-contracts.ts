@@ -297,6 +297,8 @@ export const orderListDecoder: Decoder<OrderList> = {
   },
 };
 
+export const readyOrderSnapshotDecoder = nullable(orderListDecoder);
+
 export const orderDetailDecoder: Decoder<OrderDetail> = coreDecoder(
   parseOrderDetail,
   "normalized order detail",

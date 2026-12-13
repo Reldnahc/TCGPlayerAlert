@@ -19,6 +19,7 @@ import { FeedbackPage } from "./pages/FeedbackPage.js";
 import { MessagesPage } from "./pages/MessagesPage.js";
 import { SettingsPage } from "./pages/SettingsPage.js";
 import { OrdersProvider } from "./state/OrdersContext.js";
+import { useReadyOrderSnapshotPolling } from "./useReadyOrderSnapshotPolling.js";
 import { SettingsProvider, useSettings } from "./state/SettingsContext.js";
 import { ToastProvider, useToast } from "./state/ToastContext.js";
 import { MessagesProvider, useMessages } from "./state/MessagesContext.js";
@@ -104,6 +105,13 @@ function Console() {
     useSettings();
   const toast = useToast();
   const { unreadCount } = useMessages();
+  useReadyOrderSnapshotPolling(
+    settings !== null &&
+      (route === "dashboard" ||
+        (route === "orders" &&
+          marketplaceConnections !== null &&
+          applicationRoute.orderView !== "detail")),
+  );
   useEffect(() => {
     const sync = () => {
       const next = routeFromHash();
@@ -197,7 +205,9 @@ function Console() {
           class="route-panel"
           hidden={route !== candidate.id}
         >
-          {capabilityUnavailable || capabilityDisconnected ? (
+          {capability !== undefined && marketplaceConnections === null ? (
+            <Spinner label="Loading marketplace connections" />
+          ) : capabilityUnavailable || capabilityDisconnected ? (
             <main class="page">
               <div class="app-loading">
                 <EmptyState
@@ -229,7 +239,7 @@ function Console() {
                   <MasterPullListPage />
                 ) : applicationRoute.remoteOrderId === undefined ||
                   applicationRoute.connectionId === undefined ? (
-                  <OrdersPage />
+                  <OrdersPage active={route === "orders"} />
                 ) : (
                   <OrderDetailPage
                     remoteId={applicationRoute.remoteOrderId}

@@ -85,6 +85,7 @@ import {
   marketplaceCredentialStatusDecoder,
   orderDetailDecoder,
   orderListDecoder,
+  readyOrderSnapshotDecoder,
   paymentDetailDecoder,
   paymentReportDecoder,
   paymentsPageDecoder,
@@ -595,8 +596,8 @@ export const uiApi = {
     if (force) query.set("refresh", "1");
     return requestJson(`/api/orders?${query.toString()}`, orderListDecoder);
   },
-  readyOrders: (): Promise<OrderList> =>
-    requestJson("/api/orders/ready", orderListDecoder),
+  readyOrders: (): Promise<OrderList | null> =>
+    requestJson("/api/orders/ready/snapshot", readyOrderSnapshotDecoder),
   synchronizeReadyOrders: (): Promise<OrderList> =>
     requestJson("/api/orders/sync", orderListDecoder, {
       method: "POST",

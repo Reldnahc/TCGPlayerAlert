@@ -124,7 +124,6 @@ export function OrderDetailPage({
               <div class="order-detail-command-bar__actions">
                 <OrderActions
                   order={detail}
-                  scope="all"
                   hasTracking={detail.trackingNumbers.length > 0}
                   onChanged={() => load(true)}
                 />

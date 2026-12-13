@@ -36,6 +36,7 @@ export const handleAuthenticationRoute: ConfigurationRouteHandler = async (
     if (!requireSessionManager(context)) return true;
     await readJsonBody(request);
     const tcgplayer = await context.sessionManager.disconnect();
+    context.marketplaces?.readyOrders.invalidate();
     sendJson(response, 200, aggregateConnectionStatus(context, tcgplayer));
     return true;
   }
@@ -57,11 +58,12 @@ export const handleAuthenticationRoute: ConfigurationRouteHandler = async (
   if (!requireSessionManager(context)) return true;
   const body = parseBrowserSessionSubmission(await readJsonBody(request));
   if (body.pairingCode !== undefined) {
-    sendJson(
-      response,
-      200,
-      await context.sessionManager.connect(body.pairingCode, body.session),
+    const result = await context.sessionManager.connect(
+      body.pairingCode,
+      body.session,
     );
+    context.marketplaces?.readyOrders.invalidate();
+    sendJson(response, 200, result);
   } else {
     sendJson(response, 200, {
       status: await context.sessionManager.renew(

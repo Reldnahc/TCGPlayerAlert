@@ -6,6 +6,7 @@ import {
   type ActionAvailability,
   type NativeDocumentResult,
   type NormalizedFulfillmentDocument,
+  type OrderDetail,
   type OrderSummary,
 } from "../marketplaces/contracts.js";
 import {
@@ -69,6 +70,7 @@ export class OrderDocumentService {
   async getPackingSlip(
     input: ProviderOrderRef,
     signal?: AbortSignal,
+    confirmedDetail?: OrderDetail,
   ): Promise<NormalizedFulfillmentDocument> {
     const ref = parseProviderOrderRef(input);
     const connection = this.requireConnection(ref.connectionId);
@@ -88,7 +90,9 @@ export class OrderDocumentService {
         "The connection cannot provide order detail for a local document.",
       );
     }
-    const detail = parseOrderDetail(await detailReader.getOrder(ref, signal));
+    const detail = parseOrderDetail(
+      confirmedDetail ?? (await detailReader.getOrder(ref, signal)),
+    );
     assertExactRef(detail.ref, ref);
     return renderLocalPackingSlip(
       createPackingSlipRenderModel(

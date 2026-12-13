@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   startConfigurationUi,
   type ConfigurationUiServer,
@@ -756,6 +756,53 @@ describe("generic marketplace HTTP routes", () => {
       "second-main",
     ]);
     expect(JSON.stringify(body)).not.toContain("private order detail");
+  });
+
+  it("serves ready snapshots without order queries before or after a sync", async () => {
+    const runtime = marketplaceRuntime({ failSecond: true });
+    const read = vi.spyOn(runtime.orders, "listConnection");
+    const run = vi.spyOn(runtime.workflow, "run");
+    server = await start(runtime);
+    const endpoint = `${server.url}/api/orders/ready/snapshot`;
+    expect(await (await fetch(endpoint)).json()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    const snapshot = await runtime.readyOrders.refresh();
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockClear();
+    runtime.orders.invalidate();
+    for (let i = 0; i < 3; i++) {
+      expect(await (await fetch(endpoint)).json()).toEqual({
+        data: snapshot.orders,
+        issues: snapshot.issues,
+        completedAt: snapshot.fetchedAt,
+      });
+    }
+    runtime.readyOrders.invalidate();
+    expect(await (await fetch(endpoint)).json()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed sync from memory and recovers on the next successful refresh", async () => {
+    const runtime = marketplaceRuntime();
+    const read = vi.spyOn(runtime.orders, "listConnection");
+    server = await start(runtime);
+    const endpoint = `${server.url}/api/orders/ready/snapshot`;
+    await runtime.readyOrders.refresh();
+    read
+      .mockRejectedValueOnce(new Error("private order detail"))
+      .mockRejectedValueOnce(new Error("private order detail"));
+    await expect(runtime.readyOrders.refresh()).rejects.toThrow();
+    read.mockClear();
+    const failed = await fetch(endpoint);
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({
+      code: "ALL_ORDER_CONNECTIONS_FAILED",
+    });
+    expect(read).not.toHaveBeenCalled();
+    await runtime.readyOrders.refresh();
+    expect((await fetch(endpoint)).status).toBe(200);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("uses one unchanged aggregate route for duplicate labels from two connections", async () => {

@@ -11,19 +11,16 @@ import { Button, IconButton } from "./ui.js";
 
 export function OrderActions({
   order,
-  scope,
   compact = false,
   hasTracking,
   onChanged,
 }: {
   readonly order: Order;
-  readonly scope: "all" | "ready-to-ship";
   readonly compact?: boolean;
   readonly hasTracking?: boolean;
   readonly onChanged?: () => void | Promise<void>;
 }) {
-  const { completeShipment, load, shipmentsPendingReconciliation } =
-    useOrders();
+  const { completeShipment, shipmentsPendingReconciliation } = useOrders();
   const { settings } = useSettings();
   const toast = useToast();
   const [busy, setBusy] = useState("");
@@ -36,13 +33,11 @@ export function OrderActions({
     name: string,
     action: () => Promise<void>,
     success: string,
-    refresh = false,
   ): Promise<void> {
     if (busy !== "") return;
     setBusy(name);
     try {
       await action();
-      if (refresh) await load(scope, true);
       toast.show(success, "success");
     } catch (cause) {
       toast.show(errorMessage(cause, "The order action failed."), "danger");
@@ -109,7 +104,6 @@ export function OrderActions({
         await onChanged?.();
       },
       "Tracking added.",
-      true,
     );
   }
 
@@ -161,7 +155,7 @@ export function OrderActions({
       "shipped",
       async () => {
         await uiApi.markShipped(order.ref);
-        await completeShipment(order, scope);
+        completeShipment(order);
         await onChanged?.();
       },
       "Order marked shipped.",

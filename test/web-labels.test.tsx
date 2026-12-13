@@ -137,6 +137,6 @@ describe("bulk address labels", () => {
       await screen.findByRole("heading", { name: "Bulk labels" }),
     ).toBeTruthy();
     expect(screen.queryByText("Connect TCGplayer to use Labels")).toBeNull();
-    expect(requestedPaths).toContain("/api/orders/ready");
+    expect(requestedPaths).toContain("/api/orders/ready/snapshot");
   });
 });

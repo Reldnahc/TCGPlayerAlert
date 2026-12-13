@@ -8,10 +8,15 @@ export function useReadyOrderSnapshotPolling(enabled = true): void {
 
   useEffect(() => {
     if (!enabled) return;
-    void load("ready-to-ship", false, true);
-    const timer = window.setInterval(() => {
-      void load("ready-to-ship", false, true);
-    }, SNAPSHOT_REFRESH_MILLISECONDS);
-    return () => window.clearInterval(timer);
+    const poll = () => {
+      if (!document.hidden) void load("ready-to-ship", "automatic");
+    };
+    poll();
+    const timer = window.setInterval(poll, SNAPSHOT_REFRESH_MILLISECONDS);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, [enabled, load]);
 }

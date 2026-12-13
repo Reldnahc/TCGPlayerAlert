@@ -315,7 +315,7 @@ export function baseFetch(
         },
       }),
     );
-  if (path === "/api/orders/ready" || path === "/api/orders/sync")
+  if (path === "/api/orders/ready/snapshot" || path === "/api/orders/sync")
     return Promise.resolve(
       json({
         data: [],

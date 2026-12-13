@@ -117,12 +117,22 @@ describe("order workspaces", () => {
       canMarkShipped: true,
       fetchedAt: "2026-08-07T12:01:00.000Z",
     };
+    let trackingAdded = false;
     const fetchMock = vi.fn(
       (input: RequestInfo | URL, options?: RequestInit) => {
         const path = requestPath(input);
         const detailPath = `/api/connections/tcgplayer-main/orders/${order.orderNumber}`;
+        if (path === `${detailPath}/tracking` && options?.method === "POST") {
+          trackingAdded = true;
+          return Promise.resolve(json({ ref: order.ref, outcome: "applied" }));
+        }
         if (path.startsWith(`${detailPath}?`)) {
-          return Promise.resolve(json(detail));
+          return Promise.resolve(
+            json({
+              ...detail,
+              trackingNumbers: trackingAdded ? ["SYNTHETIC-TRACKING"] : [],
+            }),
+          );
         }
         if (path === detailPath) {
           return Promise.resolve(json(detail));
@@ -209,6 +219,22 @@ describe("order workspaces", () => {
           "/api/connections/tcgplayer-main/orders/SYNTHETIC-ORDER-DETAIL",
       ),
     ).toBe(true);
+    await user.click(
+      within(detailCommandBar).getByRole("button", { name: "Tracking" }),
+    );
+    await user.type(
+      within(detailCommandBar).getByRole("textbox"),
+      "SYNTHETIC-TRACKING",
+    );
+    await user.click(
+      within(detailCommandBar).getByRole("button", { name: "Add" }),
+    );
+    await screen.findByText("SYNTHETIC-TRACKING");
+    expect(
+      fetchMock.mock.calls.filter(([input]) =>
+        requestPath(input).startsWith("/api/orders?"),
+      ),
+    ).toHaveLength(1);
   });
 
   it("copies the Pirate Ship address before opening the new tab", async () => {

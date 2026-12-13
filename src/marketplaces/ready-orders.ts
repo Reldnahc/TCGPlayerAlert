@@ -13,6 +13,8 @@ import type {
 
 export class MarketplaceReadyOrderSource implements QualifiedReadyOrderSource {
   private current: QualifiedReadyOrderSnapshot | undefined;
+  private lastFailure: AggregateOrderQueryError | undefined;
+  private generation = 0;
 
   constructor(
     private readonly options: {
@@ -23,18 +25,33 @@ export class MarketplaceReadyOrderSource implements QualifiedReadyOrderSource {
     },
   ) {}
 
-  snapshot(): QualifiedReadyOrderSnapshot | undefined {
+  snapshot(
+    options: { readonly requireLatest?: boolean } = {},
+  ): QualifiedReadyOrderSnapshot | undefined {
+    if (options.requireLatest && this.lastFailure !== undefined)
+      throw this.lastFailure;
     return this.current === undefined
       ? undefined
       : structuredClone(this.current);
   }
 
+  invalidate(): void {
+    this.generation += 1;
+    this.current = undefined;
+    this.lastFailure = undefined;
+  }
+
   async refresh(signal?: AbortSignal): Promise<QualifiedReadyOrderSnapshot> {
+    const generation = this.generation;
     const eligible = this.options.registry
       .list()
       .filter((connection) => connection.facets.orderPages !== undefined);
     if (eligible.length === 0) {
-      throw new AggregateOrderQueryError("NO_ORDER_CONNECTIONS", []);
+      this.lastFailure = new AggregateOrderQueryError(
+        "NO_ORDER_CONNECTIONS",
+        [],
+      );
+      throw this.lastFailure;
     }
     const concurrency = await this.options.concurrency();
     if (
@@ -76,11 +93,17 @@ export class MarketplaceReadyOrderSource implements QualifiedReadyOrderSource {
     const issues = results.flatMap((result) =>
       "issue" in result ? [result.issue] : [],
     );
+    if (generation !== this.generation) {
+      throw new MarketplaceValidationError(
+        "The marketplace credentials changed during order synchronization.",
+      );
+    }
     if (successful.length === 0) {
-      throw new AggregateOrderQueryError(
+      this.lastFailure = new AggregateOrderQueryError(
         "ALL_ORDER_CONNECTIONS_FAILED",
         issues,
       );
+      throw this.lastFailure;
     }
     const snapshot: QualifiedReadyOrderSnapshot = {
       orders: successful
@@ -92,6 +115,7 @@ export class MarketplaceReadyOrderSource implements QualifiedReadyOrderSource {
       issues,
       fetchedAt: (this.options.now ?? (() => new Date()))().toISOString(),
     };
+    this.lastFailure = undefined;
     this.current = snapshot;
     return structuredClone(snapshot);
   }

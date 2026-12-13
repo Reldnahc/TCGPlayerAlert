@@ -73,6 +73,7 @@ export const handleMarketplaceCredentialRoute: ConfigurationRouteHandler =
         values,
       );
       marketplaces.health.invalidate(connectionId);
+      marketplaces.readyOrders.invalidate();
       sendJson(response, 200, result);
       return true;
     }
@@ -82,6 +83,7 @@ export const handleMarketplaceCredentialRoute: ConfigurationRouteHandler =
         setup,
       );
       marketplaces.health.invalidate(connectionId);
+      marketplaces.readyOrders.invalidate();
       sendJson(response, 200, result);
       return true;
     }

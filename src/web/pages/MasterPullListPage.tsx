@@ -17,7 +17,6 @@ import {
 import type { MasterPullList } from "../contracts.js";
 import { orderKey } from "../contracts.js";
 import { useOrders } from "../state/OrdersContext.js";
-import { useReadyOrderSnapshotPolling } from "../useReadyOrderSnapshotPolling.js";
 import { dateTime, errorMessage } from "../utils.js";
 
 type PullListRow = MasterPullList["rows"][number];
@@ -179,7 +178,6 @@ function SortableHeader({
 
 export function MasterPullListPage() {
   const { lists, connections, shipmentsPendingReconciliation } = useOrders();
-  useReadyOrderSnapshotPolling();
   const [pullList, setPullList] = useState<MasterPullList | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

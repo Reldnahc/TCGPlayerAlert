@@ -517,6 +517,7 @@ export class FulfillmentWorkflow {
           const document = await this.dependencies.documents.getPackingSlip(
             ref,
             signal,
+            detail,
           );
           packingSlip = {
             kind: "packing-slip",

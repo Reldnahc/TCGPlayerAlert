@@ -148,7 +148,7 @@ describe("master pull list", () => {
             json(pullListReads === 1 ? pullList : emptyPullList),
           );
         }
-        if (path === "/api/orders/ready") {
+        if (path === "/api/orders/ready/snapshot") {
           readyOrderReads += 1;
           return Promise.resolve(
             json({

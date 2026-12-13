@@ -48,14 +48,21 @@ export function MessagesProvider({
       return;
     }
     const controller = new AbortController();
-    void refreshUnreadCount(false, controller.signal);
-    const timer = window.setInterval(
-      () => void refreshUnreadCount(false),
-      60_000,
-    );
+    let pending = false;
+    const poll = () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      void refreshUnreadCount(false, controller.signal).finally(() => {
+        pending = false;
+      });
+    };
+    poll();
+    const timer = window.setInterval(poll, 60_000);
+    document.addEventListener("visibilitychange", poll);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [messagesAvailable, refreshUnreadCount]);
 

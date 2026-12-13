@@ -63,7 +63,7 @@ export function ShipmentScannerPage() {
       const next = await uiApi.scanShipmentTag(tagId);
       setManualResult(next);
       if (next.state === "shipped") {
-        await completeShipment(next.order, "ready-to-ship");
+        completeShipment(next.order);
       }
       playScanCue(next, status?.soundEnabled === true);
       await loadStatus();
@@ -92,7 +92,7 @@ export function ShipmentScannerPage() {
       );
       setManualResult(next);
       if (next.state === "shipped") {
-        await completeShipment(next.order, "ready-to-ship");
+        completeShipment(next.order);
       }
       playScanCue(next, status?.soundEnabled === true);
       await loadStatus();

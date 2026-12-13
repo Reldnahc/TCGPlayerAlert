@@ -33,7 +33,7 @@ export function ShipmentOutcomeMonitor() {
             result?.state === "shipped" &&
             (!isFirstObservation || happenedWhileOpen)
           ) {
-            await completeShipment(result.order, "ready-to-ship");
+            completeShipment(result.order);
           }
           if (
             result !== undefined &&

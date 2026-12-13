@@ -16,21 +16,38 @@ import {
 import { orderKey, type MarketplaceConnections } from "../contracts.js";
 import { useOrders } from "../state/OrdersContext.js";
 import { compactDate, money, normalizedTokens } from "../utils.js";
-import { useReadyOrderSnapshotPolling } from "../useReadyOrderSnapshotPolling.js";
 
-export function OrdersPage() {
+export function OrdersPage({
+  active = true,
+}: { readonly active?: boolean } = {}) {
   const {
     lists,
     loading,
     errors,
     load,
+    reconcileAllOrders,
     shipmentsPendingReconciliation,
     connections,
   } = useOrders();
   const [query, setQuery] = useState("");
   const list = lists.all;
-  useEffect(() => void load("all"), [load]);
-  useReadyOrderSnapshotPolling();
+  useEffect(() => {
+    if (!active) return;
+    const openHistory = () => {
+      if (!document.hidden) void load("all");
+    };
+    openHistory();
+    document.addEventListener("visibilitychange", openHistory);
+    return () => document.removeEventListener("visibilitychange", openHistory);
+  }, [active, load]);
+  useEffect(() => {
+    if (active && !document.hidden) void reconcileAllOrders();
+  }, [
+    active,
+    lists["ready-to-ship"],
+    shipmentsPendingReconciliation,
+    reconcileAllOrders,
+  ]);
   const orders = useMemo(() => {
     const tokens = normalizedTokens(query);
     return (
@@ -73,7 +90,7 @@ export function OrdersPage() {
             <Button
               icon="refresh"
               busy={loading.all}
-              onClick={() => void load("all", true)}
+              onClick={() => void load("all", "manual")}
             >
               Refresh
             </Button>
@@ -178,7 +195,7 @@ export function OrdersPage() {
                       <strong>{money(order.totals.total)}</strong>
                     </td>
                     <td class="cell-actions">
-                      <OrderActions order={order} scope="all" />
+                      <OrderActions order={order} />
                     </td>
                   </tr>
                 ))}

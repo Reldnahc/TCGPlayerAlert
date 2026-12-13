@@ -145,7 +145,7 @@ describe("authentication and dashboard", () => {
           }),
         );
       }
-      if (path === "/api/orders/ready") {
+      if (path === "/api/orders/ready/snapshot") {
         return Promise.resolve(
           json({
             data: [],
@@ -165,7 +165,7 @@ describe("authentication and dashboard", () => {
       requestedPaths.filter((path) => path === "/api/auth/status"),
     ).toHaveLength(1);
     expect(
-      requestedPaths.filter((path) => path === "/api/orders/ready"),
+      requestedPaths.filter((path) => path === "/api/orders/ready/snapshot"),
     ).toHaveLength(1);
     expect(
       requestedPaths.filter((path) => path.startsWith("/api/messages")),
@@ -327,7 +327,7 @@ describe("authentication and dashboard", () => {
     const fetchMock = vi.fn(
       (input: RequestInfo | URL, options?: RequestInit) => {
         const path = requestPath(input);
-        if (path === "/api/orders/ready") {
+        if (path === "/api/orders/ready/snapshot") {
           readyReads += 1;
           return Promise.resolve(
             json({
@@ -362,6 +362,104 @@ describe("authentication and dashboard", () => {
         ([input]) => requestPath(input) === "/api/orders/sync",
       ),
     ).toBe(false);
+  });
+
+  it("pauses snapshot and badge polls in hidden tabs and checks once when visible", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const ticks = new Map<number, () => void>();
+    const realSetInterval = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation((handler, timeout) => {
+      if (timeout !== 5_000 && timeout !== 60_000)
+        return realSetInterval(handler, timeout) as unknown as NodeJS.Timeout;
+      if (typeof handler === "function") ticks.set(timeout, handler);
+      return 1 as unknown as NodeJS.Timeout;
+    });
+    const fetchMock = vi.fn(baseFetch);
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+    const count = (path: string) =>
+      fetchMock.mock.calls.filter(([input]) => requestPath(input) === path)
+        .length;
+    await waitFor(() => expect(ticks.has(60_000)).toBe(true));
+    expect(ticks.has(5_000)).toBe(true);
+    const tick = () => {
+      ticks.get(5_000)?.();
+      ticks.get(60_000)?.();
+    };
+    await act(tick);
+    expect(count("/api/orders/ready/snapshot")).toBe(0);
+    expect(count("/api/messages/unread-count")).toBe(0);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      tick();
+      await Promise.resolve();
+    });
+    await screen.findByText("No orders are ready to ship");
+    expect(count("/api/orders/ready/snapshot")).toBe(1);
+    expect(count("/api/messages/unread-count")).toBe(1);
+    expect(count("/api/marketplace-connections")).toBe(1);
+  });
+
+  it("defers history reads until Orders is visible and bounds retries for stale history", async () => {
+    window.location.hash = "orders";
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const order = marketplaceOrder({ remoteId: "SYNTHETIC-PENDING" });
+    let ready = true;
+    let historyReads = 0;
+    let tick: (() => void) | undefined;
+    const realSetInterval = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation((handler, timeout) => {
+      if (timeout !== 5_000)
+        return realSetInterval(handler, timeout) as unknown as NodeJS.Timeout;
+      if (typeof handler === "function") tick = handler;
+      return 1 as unknown as NodeJS.Timeout;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
+        const path = requestPath(input);
+        const snapshot = path === "/api/orders/ready/snapshot";
+        if (
+          snapshot ||
+          path === "/api/orders?" ||
+          path === "/api/orders?refresh=1"
+        ) {
+          if (!snapshot) historyReads++;
+          return Promise.resolve(
+            json({
+              data: snapshot && !ready ? [] : [order],
+              issues: [],
+              completedAt: "2026-08-07T12:00:00.000Z",
+            }),
+          );
+        }
+        return baseFetch(input, options);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Ready to Ship");
+    await user.click(screen.getByRole("link", { name: "Dashboard" }));
+    ready = false;
+    const poll = async () => {
+      now.mockReturnValue(Date.now() + 31_000);
+      await act(async () => {
+        tick?.();
+        await Promise.resolve();
+      });
+    };
+    await poll();
+    await screen.findByText("No orders are ready to ship");
+    expect(historyReads).toBe(1);
+    await user.click(screen.getByRole("link", { name: "Orders" }));
+    await waitFor(() => expect(historyReads).toBe(2));
+    await poll();
+    await poll();
+    await poll();
+    expect(historyReads).toBe(3);
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(historyReads).toBe(4));
   });
 
   it("refreshes all orders after the scanner changes the local ready snapshot", async () => {
@@ -401,7 +499,7 @@ describe("authentication and dashboard", () => {
     const fetchMock = vi.fn(
       (input: RequestInfo | URL, options?: RequestInit) => {
         const path = requestPath(input);
-        if (path === "/api/orders/ready") {
+        if (path === "/api/orders/ready/snapshot") {
           readyReads += 1;
           return Promise.resolve(
             json({
@@ -470,7 +568,7 @@ describe("authentication and dashboard", () => {
     const fetchMock = vi.fn(
       (input: RequestInfo | URL, options?: RequestInit) => {
         const path = requestPath(input);
-        if (path === "/api/orders/ready") {
+        if (path === "/api/orders/ready/snapshot") {
           return Promise.resolve(
             json({
               data: [],
@@ -499,7 +597,7 @@ describe("authentication and dashboard", () => {
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
-          ([input]) => requestPath(input) === "/api/orders/ready",
+          ([input]) => requestPath(input) === "/api/orders/ready/snapshot",
         ),
       ).toBe(true),
     );
@@ -541,7 +639,7 @@ describe("authentication and dashboard", () => {
             }),
           );
         }
-        if (path === "/api/orders/ready") {
+        if (path === "/api/orders/ready/snapshot") {
           return Promise.resolve(
             json({
               data: [],
@@ -573,7 +671,7 @@ describe("authentication and dashboard", () => {
     ).toBe("#orders/pull-list");
     expect(
       fetchMock.mock.calls.some(
-        ([input]) => requestPath(input) === "/api/orders/ready",
+        ([input]) => requestPath(input) === "/api/orders/ready/snapshot",
       ),
     ).toBe(true);
   });
@@ -754,7 +852,7 @@ describe("authentication and dashboard", () => {
             json({ ref: readyOrder.ref, outcome: "applied" }),
           );
         }
-        if (path === "/api/orders/ready") {
+        if (path === "/api/orders/ready/snapshot") {
           return Promise.resolve(
             json({
               data: [readyOrder],
@@ -799,9 +897,9 @@ describe("authentication and dashboard", () => {
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.filter(
-          ([input]) => requestPath(input) === "/api/orders/ready",
+          ([input]) => requestPath(input) === "/api/orders/ready/snapshot",
         ),
-      ).toHaveLength(2),
+      ).toHaveLength(1),
     );
     await waitFor(() =>
       expect(screen.queryByText("SYNTHETIC-ORDER-1")).toBeNull(),
@@ -830,7 +928,7 @@ describe("authentication and dashboard", () => {
             }),
           );
         }
-        if (path === "/api/orders/ready") {
+        if (path === "/api/orders/ready/snapshot") {
           return Promise.resolve(
             json({
               data: [readyOrder],

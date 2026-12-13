@@ -109,17 +109,22 @@ export const handleMarketplaceOrderRoute: ConfigurationRouteHandler = async (
     return true;
   }
 
+  const readSnapshot =
+    context.request.method === "GET" &&
+    context.url.pathname === "/api/orders/ready/snapshot";
   if (
-    context.request.method === "POST" &&
-    context.url.pathname === "/api/orders/sync"
+    readSnapshot ||
+    (context.request.method === "POST" &&
+      context.url.pathname === "/api/orders/sync")
   ) {
     const result = await withRequestAbort(
       context.request,
       context.response,
       async (signal) => {
-        await runtime.workflow.run("manual", { signal });
-        const snapshot = runtime.readyOrders.snapshot();
+        if (!readSnapshot) await runtime.workflow.run("manual", { signal });
+        const snapshot = runtime.readyOrders.snapshot({ requireLatest: true });
         if (snapshot === undefined) {
+          if (readSnapshot) return null;
           throw new AggregateOrderQueryError(
             "ALL_ORDER_CONNECTIONS_FAILED",
             [],

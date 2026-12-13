@@ -195,6 +195,9 @@ describe("provider-neutral fulfillment workflow", () => {
 
     expect(fixture.label.calls).toBe(2);
     expect(fixture.packingSlip.calls).toBe(2);
+    for (const factory of fixture.factories) {
+      expect(factory.observation.detailRemoteIds).toEqual(["DUPLICATE"]);
+    }
     expect(new Set(fixture.label.idempotencyKeys)).toEqual(
       new Set(["first-main/DUPLICATE:label", "second-main/DUPLICATE:label"]),
     );

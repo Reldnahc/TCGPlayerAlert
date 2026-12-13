@@ -17,7 +17,6 @@ import { useOrders } from "../state/OrdersContext.js";
 import { useSettings } from "../state/SettingsContext.js";
 import { useToast } from "../state/ToastContext.js";
 import { compactDate, dateTime, errorMessage, money } from "../utils.js";
-import { useReadyOrderSnapshotPolling } from "../useReadyOrderSnapshotPolling.js";
 import { orderKey, type Order } from "../contracts.js";
 
 function sumMoney(
@@ -49,7 +48,6 @@ export function DashboardPage() {
   const [address, setAddress] = useState("");
   const [printingAddress, setPrintingAddress] = useState(false);
   const list = lists["ready-to-ship"];
-  useReadyOrderSnapshotPolling();
   const connectionLabels = new Map(
     connections?.connections.map((connection) => [
       connection.descriptor.connectionId,
@@ -210,6 +208,15 @@ export function DashboardPage() {
           {errors["ready-to-ship"] === "" ? null : (
             <Notice tone="danger">{errors["ready-to-ship"]}</Notice>
           )}
+          {list?.issues.map((issue) => (
+            <Notice
+              key={`${issue.connectionId}:${issue.operation}`}
+              tone="warning"
+            >
+              {connectionLabels.get(issue.connectionId) ?? issue.connectionId}{" "}
+              could not load ({issue.code}).
+            </Notice>
+          ))}
           <section class="surface work-surface">
             <div class="surface__header">
               <div>
@@ -284,11 +291,7 @@ export function DashboardPage() {
                           <strong>{money(order.totals.total)}</strong>
                         </td>
                         <td class="cell-actions">
-                          <OrderActions
-                            order={order}
-                            scope="ready-to-ship"
-                            compact
-                          />
+                          <OrderActions order={order} compact />
                         </td>
                       </tr>
                     ))}

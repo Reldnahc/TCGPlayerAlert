@@ -7,6 +7,7 @@ import {
   useState,
 } from "preact/hooks";
 import { UiApiError, uiApi } from "../api.js";
+import { parseOrderRefKey } from "../../marketplaces/identity.js";
 import {
   orderActionAvailable,
   orderKey,
@@ -15,8 +16,10 @@ import {
   type OrderList,
 } from "../contracts.js";
 import { errorMessage } from "../utils.js";
+import { useMarketplaceConnections } from "./MarketplaceConnectionsContext.js";
 
 type Scope = "all" | "ready-to-ship";
+type LoadMode = "initial" | "manual" | "automatic";
 
 const AUTOMATIC_RECONCILIATION_RETRY_MILLISECONDS = 30_000;
 
@@ -26,13 +29,10 @@ interface OrdersContextValue {
   readonly errors: Readonly<Record<Scope, string>>;
   readonly shipmentsPendingReconciliation: ReadonlySet<string>;
   readonly connections: MarketplaceConnections | null;
-  readonly load: (
-    scope: Scope,
-    force?: boolean,
-    refreshLoaded?: boolean,
-  ) => Promise<void>;
+  readonly load: (scope: Scope, mode?: LoadMode) => Promise<void>;
   readonly synchronizeReadyOrders: () => Promise<void>;
-  readonly completeShipment: (order: Order, scope: Scope) => Promise<void>;
+  readonly reconcileAllOrders: () => Promise<void>;
+  readonly completeShipment: (order: Order) => void;
 }
 
 const OrdersContext = createContext<OrdersContextValue | null>(null);
@@ -75,8 +75,10 @@ function allOrdersList(
   };
 }
 
-function readyOrderNumbers(list: OrderList): ReadonlySet<string> {
-  return new Set(list.orders.map(orderKey));
+function connectionFailed(list: OrderList, key: string): boolean {
+  if (list.issues.length === 0) return false;
+  const { connectionId } = parseOrderRefKey(key);
+  return list.issues.some((issue) => issue.connectionId === connectionId);
 }
 
 export function OrdersProvider({
@@ -84,10 +86,8 @@ export function OrdersProvider({
 }: {
   readonly children: ComponentChildren;
 }) {
-  const [connections, setConnections] = useState<MarketplaceConnections | null>(
-    null,
-  );
-  const connectionsRef = useRef(connections);
+  const { snapshot: connections, refresh: refreshConnections } =
+    useMarketplaceConnections();
   const [lists, setLists] = useState<Readonly<Record<Scope, OrderList | null>>>(
     { all: null, "ready-to-ship": null },
   );
@@ -97,15 +97,11 @@ export function OrdersProvider({
   });
   const listsRef = useRef(lists);
   const loadingRef = useRef(loading);
-  const pendingForcedLoadsRef = useRef(new Set<Scope>());
-  const loadRef = useRef<OrdersContextValue["load"]>();
   const readyOrderNumbersRef = useRef<ReadonlySet<string>>();
   const allOrderReconciliationsRef = useRef(new Set<string>());
   const automaticReconciliationRetryAtRef = useRef(0);
-  const refreshAllOrdersRef = useRef<() => Promise<void>>();
   listsRef.current = lists;
   loadingRef.current = loading;
-  connectionsRef.current = connections;
   const [errors, setErrors] = useState<Readonly<Record<Scope, string>>>({
     all: "",
     "ready-to-ship": "",
@@ -114,7 +110,7 @@ export function OrdersProvider({
   const [shipmentsPendingReconciliation, setShipmentsPendingReconciliation] =
     useState<ReadonlySet<string>>(new Set());
 
-  const acknowledgeShipment = useCallback((order: Order) => {
+  const completeShipment = useCallback((order: Order) => {
     const key = orderKey(order);
     shipmentReconciliationsRef.current.add(key);
     if (listsRef.current.all !== null) {
@@ -148,6 +144,7 @@ export function OrdersProvider({
     let reconciliationsChanged = false;
     if (scope === "all") {
       for (const key of shipmentReconciliationsRef.current) {
+        if (connectionFailed(result, key)) continue;
         const order = result.orders.find(
           (candidate) => orderKey(candidate) === key,
         );
@@ -180,9 +177,18 @@ export function OrdersProvider({
   }, []);
 
   const acceptReadyOrderList = useCallback(
-    (result: OrderList) => {
+    (result: OrderList | null) => {
+      if (result === null) {
+        readyOrderNumbersRef.current = undefined;
+        setLists((current) => ({ ...current, "ready-to-ship": null }));
+        return;
+      }
       const previousOrderNumbers = readyOrderNumbersRef.current;
-      const nextOrderNumbers = readyOrderNumbers(result);
+      const nextOrderNumbers = new Set(result.orders.map(orderKey));
+      // A missing connection is not evidence that any of its orders shipped.
+      for (const key of previousOrderNumbers ?? []) {
+        if (connectionFailed(result, key)) nextOrderNumbers.add(key);
+      }
       readyOrderNumbersRef.current = nextOrderNumbers;
       acceptOrderList("ready-to-ship", result);
 
@@ -202,40 +208,28 @@ export function OrdersProvider({
         }
       }
       if (changed) automaticReconciliationRetryAtRef.current = 0;
-      if (allOrderReconciliationsRef.current.size > 0) {
-        void refreshAllOrdersRef.current?.();
-      }
     },
     [acceptOrderList],
   );
 
   const load = useCallback(
-    async (scope: Scope, force = false, refreshLoaded = false) => {
-      if (loadingRef.current[scope]) {
-        if (force) pendingForcedLoadsRef.current.add(scope);
-        return;
-      }
-      if (!force && !refreshLoaded && listsRef.current[scope] !== null) return;
+    async (scope: Scope, mode: LoadMode = "initial") => {
+      if (loadingRef.current[scope]) return;
+      if (mode === "initial" && listsRef.current[scope] !== null) return;
       const started = { ...loadingRef.current, [scope]: true };
       loadingRef.current = started;
       setLoading(started);
       setErrors((current) => ({ ...current, [scope]: "" }));
       try {
-        if (connectionsRef.current === null || force) {
-          const nextConnections = await uiApi.marketplaceConnections(force);
-          connectionsRef.current = nextConnections;
-          setConnections(nextConnections);
-        }
-        const result =
-          scope === "ready-to-ship"
-            ? await uiApi.readyOrders()
-            : await uiApi.orders(force);
         if (scope === "ready-to-ship") {
-          acceptReadyOrderList(result);
+          acceptReadyOrderList(await uiApi.readyOrders());
         } else {
+          if (mode === "manual") await refreshConnections();
+          const result = await uiApi.orders(mode !== "initial");
           acceptOrderList(scope, result);
           const readyOrderNumbers = readyOrderNumbersRef.current;
           for (const key of allOrderReconciliationsRef.current) {
+            if (connectionFailed(result, key)) continue;
             if (shipmentReconciliationsRef.current.has(key)) continue;
             const order = result.orders.find(
               (candidate) => orderKey(candidate) === key,
@@ -271,35 +265,23 @@ export function OrdersProvider({
         const finished = { ...loadingRef.current, [scope]: false };
         loadingRef.current = finished;
         setLoading(finished);
-        if (pendingForcedLoadsRef.current.delete(scope)) {
-          void loadRef.current?.(scope, true);
-        }
       }
     },
-    [acceptOrderList, acceptReadyOrderList],
+    [acceptOrderList, acceptReadyOrderList, refreshConnections],
   );
-  loadRef.current = load;
 
-  refreshAllOrdersRef.current = async () => {
-    if (allOrderReconciliationsRef.current.size === 0) return;
+  const reconcileAllOrders = useCallback(async () => {
+    if (loadingRef.current.all || allOrderReconciliationsRef.current.size === 0)
+      return;
     if (Date.now() < automaticReconciliationRetryAtRef.current) return;
-    await load("all", true);
-    if (allOrderReconciliationsRef.current.size > 0) {
-      automaticReconciliationRetryAtRef.current =
-        Date.now() + AUTOMATIC_RECONCILIATION_RETRY_MILLISECONDS;
-    }
-  };
-
-  const completeShipment = useCallback(
-    (order: Order, scope: Scope) => {
-      acknowledgeShipment(order);
-      if (scope === "all" || listsRef.current.all !== null) {
-        void load("all", true);
-      }
-      return Promise.resolve();
-    },
-    [acknowledgeShipment, load],
-  );
+    // One immediate read and one delayed retry per change. Keep accepted
+    // shipments non-actionable if the marketplace still hasn't caught up.
+    automaticReconciliationRetryAtRef.current =
+      automaticReconciliationRetryAtRef.current === 0
+        ? Date.now() + AUTOMATIC_RECONCILIATION_RETRY_MILLISECONDS
+        : Infinity;
+    await load("all", "automatic");
+  }, [load]);
 
   const synchronizeReadyOrders = useCallback(async () => {
     if (loadingRef.current["ready-to-ship"]) return;
@@ -337,6 +319,7 @@ export function OrdersProvider({
       shipmentsPendingReconciliation,
       connections,
       load,
+      reconcileAllOrders,
       synchronizeReadyOrders,
       completeShipment,
     }),
@@ -347,6 +330,7 @@ export function OrdersProvider({
       lists,
       load,
       loading,
+      reconcileAllOrders,
       shipmentsPendingReconciliation,
       synchronizeReadyOrders,
     ],

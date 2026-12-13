@@ -18,6 +18,15 @@ ManaPool. Use it only with seller accounts you are authorized to operate.
 - Local stock shows your observed listing price for each matched marketplace connection
 - Capability-driven navigation, health, unavailable states, and partial results
 
+Dashboard, Orders, and the master pull list share one five-second check of
+the service's in-memory ready queue. Scheduled syncs, **Sync now**, and scanner
+verification refresh that queue. Before the first sync, including in the
+standalone settings UI, Dashboard shows that no snapshot is available.
+**Sync now** runs the full workflow and can trigger configured actions.
+Hidden tabs pause snapshot and unread-count checks. Order history refreshes
+after a queue change when Orders is visible, with one retry after 30 seconds
+if the provider still shows the old status. **Refresh** remains available.
+
 ManaPool packing slips are generated locally from normalized order detail;
 ManaPool does not need a native packing-slip endpoint. TCGplayer can use its
 native document facet. The master pull list combines every healthy order
