@@ -2,11 +2,14 @@
 
 ## tcgplayer-private-api
 
-- npm contract: `tcgplayer-private-api@0.19.0`
+- npm contract: `tcgplayer-private-api@0.19.3`
 - Source repository: <https://github.com/Reldnahc/tcgplayer-private-api>
-- Source commit: `5bd5dddef6754fe264edaaa3e96c1ad200099f86`
-- Development artifact: `tcgplayer-private-api-0.19.0.tgz`
+- Source commit: `d87c1f8445754cb56b8bb87678b3c77585da7269`
+- Development artifact: `tcgplayer-private-api-0.19.3.tgz`
 - Publication status: unpublished
+
+The master pull list requires at least 0.19.3 to handle TCGplayer exports
+that omit CSV escaping around a quoted phrase in a product name.
 
 The local tarball is generated from the adjacent repository and excluded from Git. `package-lock.json` records its package version and integrity. CI checks out the exact source commit above, builds the tarball, and installs it through npm before validating this application.
 

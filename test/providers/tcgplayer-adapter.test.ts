@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  createTcgplayerSellerClient,
   SellerOrderStatus,
   type SellerOrderDetail,
   type SellerOrderSearchSummary,
@@ -457,6 +458,38 @@ describe("TCGplayer provider adapter", () => {
         ],
         allocations: [{ order: ref, lineKey: "456", quantity: 2 }],
       }),
+    ]);
+  });
+
+  it("keeps both order allocations when the installed client reads a quoted product name", async () => {
+    const refs = ["synthetic-order-1", "synthetic-order-2"].map((remoteId) => ({
+      connectionId: CONNECTION_ID,
+      remoteId,
+    }));
+    const csv = [
+      "Product Line,Product Name,Condition,Number,Set,Rarity,Quantity,Main Photo URL,Set Release Date,SkuId,Order Quantity",
+      '"Magic","Sample, the "Scout"","Near Mint","42","Sample Set","Rare","3","https://product-images.tcgplayer.com/123.jpg","2026-01-01","456","synthetic-order-1:1 | synthetic-order-2:2"',
+      "Orders Contained in Pull Sheet:,synthetic-order-1|synthetic-order-2",
+    ].join("\r\n");
+    const client = createTcgplayerSellerClient({
+      session: credentials().session,
+      fetch: () =>
+        Promise.resolve(
+          new Response(csv, { headers: { "content-type": "text/csv" } }),
+        ),
+    });
+
+    const lines = await registry(client)
+      .facet(CONNECTION_ID, "pullLines")
+      .getPullLines(refs);
+
+    expect(lines.map((line) => line.description)).toEqual([
+      'Sample, the "Scout"',
+      'Sample, the "Scout"',
+    ]);
+    expect(lines.flatMap((line) => line.allocations)).toEqual([
+      { order: refs[0], lineKey: "456", quantity: 1 },
+      { order: refs[1], lineKey: "456", quantity: 2 },
     ]);
   });
 
